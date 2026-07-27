@@ -2727,7 +2727,7 @@ def drain_radio():
             return
         t = msg_type(m)
         # DIAGNOSTIC: every packet that lands, of any type.
-        hal_log("cop " + str(MY_ID) + " rx type=" + str(t))
+        hal_log("cop " + str(MY_ID) + " rx type=" + str(t) + " id=" + str(msg_id(m)) + " raw=" + str(m))
         if t == TYPE_STATE:
             rid = msg_id(m)
             if rid != MY_ID and rid < N_ROBOTS:
@@ -2742,6 +2742,7 @@ def drain_radio():
             # able to drop this cop back out of the chase.
             if msg_a(m) > phase:
                 phase = msg_a(m)
+                hal_log("cop " + str(MY_ID) + " phase=" + str(phase))
         elif t == TYPE_CAPTURED:
             rid = msg_a(m)
             if rid < N_ROBOTS:
