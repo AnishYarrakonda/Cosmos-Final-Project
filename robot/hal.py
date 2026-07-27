@@ -36,6 +36,15 @@ def hal_init_common():
     radio.set_group(RADIO_GROUP)
 
 
+def hal_init_base():
+    # The base station is a BARE micro:bit -- no Maqueen underneath it. The
+    # vendor's i2c_init() loops forever polling the robot board's version
+    # register (flashing an X on the display) until it answers, so calling it
+    # with no robot attached hangs the base at boot. The radio is the only
+    # hardware the base owns.
+    radio.set_group(RADIO_GROUP)
+
+
 def hal_init_camera():
     # COLOR_RECOGNITION, not tag recognition. The HuskyLens runs ONE algorithm
     # at a time and the only thing this project asks of it is "is there a red
@@ -46,7 +55,7 @@ def hal_init_camera():
     huskylens.init_mode(protocolAlgorithm.ALGORITHM_COLOR_RECOGNITION)
 
 
-def hal_motors(left_pct, right_pct):
+def hal_motors(left_pct: number, right_pct: number):
     # The extension takes an UNSIGNED 0..255 speed plus a separate direction
     # enum -- there is no signed form -- so sign and magnitude are split here.
     # Percent stays the interface to the rest of the program; this is the only
@@ -164,7 +173,7 @@ def hal_red_in_view():
     return huskylens.is_appear(RED_LEARNED_ID, HUSKYLENSResultType_t.HUSKYLENS_RESULT_BLOCK)
 
 
-def hal_set_rgb(r, g, b):
+def hal_set_rgb(r: number, g: number, b: number):
     # The board exposes a fixed palette on this path rather than free 24-bit
     # colour, so the (r, g, b) contract is honoured by snapping to the nearest
     # palette entry. Only primaries are ever requested by this project.
@@ -186,11 +195,11 @@ def hal_set_rgb(r, g, b):
     maqueenPlusV2.set_rgbl_led(maqueenPlusV2.DirectionType.ALL, c)
 
 
-def hal_show_string(text):
+def hal_show_string(text: str):
     basic.show_string(text)
 
 
-def hal_show_number(n):
+def hal_show_number(n: number):
     basic.show_number(n)
 
 
@@ -206,8 +215,16 @@ def hal_clear_display():
     basic.clear_screen()
 
 
-def hal_radio_send(n):
+def hal_radio_send(n: number):
     radio.send_number(n)
+
+
+def hal_log(text: str):
+    # Serial, not print() -- print() does not exist in this dialect. Only
+    # visible with the micro:bit connected over USB and the editor's console
+    # panel open; costs nothing when nobody is watching, so it is left in
+    # rather than stripped after bring-up.
+    serial.write_line(text)
 
 
 def hal_radio_recv():
@@ -237,5 +254,5 @@ def hal_millis():
     return input.running_time()
 
 
-def hal_pause(ms):
+def hal_pause(ms: number):
     basic.pause(ms)

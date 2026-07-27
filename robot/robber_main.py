@@ -167,7 +167,7 @@ def maybe_broadcast():
         hal_radio_send(pack_state(MY_ID, my_de, my_frac, active, 0))
 
 
-def leave_the_bank(exit_de):
+def leave_the_bank(exit_de: number):
     """Pull off the building and onto the line.
 
     exit_de says which way round to join the road, and it is chosen before the
@@ -197,6 +197,7 @@ if hal_button_b():
 pick_identity()
 anchor_at(BANK_DE, BANK_FRAC)
 hal_radio_send(pack_hello(MY_ID, my_de))
+hal_log("robber " + str(MY_ID) + " up, group=" + str(RADIO_GROUP) + ", tx hello de=" + str(my_de))
 hal_show_ok()
 hal_clear_display()
 
@@ -287,6 +288,7 @@ while True:
                 # at boot meant a base powered on late counted nobody, forever.
                 last_hello_ms = now
                 hal_radio_send(pack_hello(MY_ID, my_de))
+                hal_log("robber " + str(MY_ID) + " tx hello (retry)")
             hal_pause(50)
         continue
 

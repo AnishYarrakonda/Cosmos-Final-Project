@@ -39,7 +39,7 @@ RADIO_HANDLER = '''
 # inbox it writes into exists.
 # ----------------------------------------------------------------------------
 
-def on_received_number(receivedNumber):
+def on_received_number(receivedNumber: number):
     global radio_inbox_n
     if radio_inbox_n < RADIO_INBOX_MAX:
         radio_inbox[radio_inbox_n] = receivedNumber
@@ -78,6 +78,7 @@ class DialectChecker(ast.NodeVisitor):
     def __init__(self, path):
         self.path = path
         self.problems = []
+        self._func_depth = 0
 
     def flag(self, node, what):
         self.problems.append((getattr(node, "lineno", 0), what))
@@ -144,6 +145,25 @@ class DialectChecker(ast.NodeVisitor):
             self.flag(node, "default argument in %s()" % node.name)
         if a.vararg or a.kwarg:
             self.flag(node, "*args/**kwargs in %s()" % node.name)
+        # The editor demands an annotation on every parameter; without one the
+        # converter types it `any`, and the first table indexed by an any is a
+        # wall of "non-numeric indexer" errors. Found by pasting, 2026-07-27.
+        for arg in a.args:
+            if arg.annotation is None:
+                self.flag(node, "unannotated parameter %r in %s()"
+                          % (arg.arg, node.name))
+        self._func_depth += 1
+        self.generic_visit(node)
+        self._func_depth -= 1
+
+    def visit_Assign(self, node):
+        # A MODULE-LEVEL `X = []` types as `any[]` in the editor and every read
+        # of it errors ("implicitly has an 'any[]' type"). Seed it with one
+        # element and append the rest in a while loop. Function-local empty
+        # lists are fine -- TypeScript grows those -- and are left alone.
+        if self._func_depth == 0:
+            if isinstance(node.value, ast.List) and not node.value.elts:
+                self.flag(node, "module-level empty list (seed it with one element)")
         self.generic_visit(node)
 
     def visit_Call(self, node):
@@ -154,6 +174,26 @@ class DialectChecker(ast.NodeVisitor):
         if isinstance(node.func, ast.Name) and node.func.id == "range":
             if len(node.args) > 2:
                 self.flag(node, "range() with a step")
+        self.generic_visit(node)
+
+    def visit_BinOp(self, node):
+        # `[0.0] * 25` is valid CPython and NOT valid MakeCode: the editor
+        # converts the repetition to a TODO node, the list types as
+        # `{ TODO: any; }`, and every later index into it is a type error.
+        # Found by pasting a build into the real editor, 2026-07-27. Build the
+        # list with a while loop and append instead.
+        if isinstance(node.op, ast.Mult):
+            if isinstance(node.left, ast.List) or isinstance(node.right, ast.List):
+                self.flag(node, "list repetition ([x] * n)")
+        self.generic_visit(node)
+
+    def visit_Return(self, node):
+        # `return x != -1` types as BOOLEAN in the editor, and every caller in
+        # this dialect tests flags with `== 1` -- boolean vs 1 is a type error
+        # there even though CPython shrugs. Same paste, same day. Return 1 or 0
+        # through an if instead.
+        if isinstance(node.value, (ast.Compare, ast.BoolOp)):
+            self.flag(node, "return of a bare comparison (return 1 or 0 instead)")
         self.generic_visit(node)
 
 
@@ -168,11 +208,39 @@ def check_dialect(path, source):
 # BUILD
 # --------------------------------------------------------------------------
 
+SHIM_BEGIN = "# === CPYTHON ANNOTATION SHIM"
+SHIM_END = "# === END CPYTHON ANNOTATION SHIM ==="
+
+
+def strip_shim(body):
+    """Drop the CPython annotation shim from a built program.
+
+    The type names in every annotation (`number`, `List`, `str`) are MakeCode's
+    own: its converter resolves them structurally. CPython instead EVALUATES
+    annotations when a def runs, so rules.py defines the names as values inside
+    a marked block -- which must not reach the editor, where `float` and `list`
+    do not exist and a variable named `number` would shadow the type."""
+    if SHIM_BEGIN not in body:
+        return body
+    out = []
+    dropping = False
+    for line in body.split("\n"):
+        if line.startswith(SHIM_BEGIN):
+            dropping = True
+            continue
+        if line.startswith(SHIM_END):
+            dropping = False
+            continue
+        if not dropping:
+            out.append(line)
+    return "\n".join(out)
+
+
 def build_one(name, parts):
     chunks = [HEADER % (name, ", ".join(parts))]
     for part in parts:
         with open(os.path.join(HERE, part)) as fh:
-            body = fh.read()
+            body = strip_shim(fh.read())
         chunks.append("\n# " + "-" * 74)
         chunks.append("# ---- %s" % part)
         chunks.append("# " + "-" * 74 + "\n")

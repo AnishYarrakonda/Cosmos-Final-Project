@@ -191,6 +191,14 @@ change. Do not leave batteries charging unattended (course safety rules).
 The two cop units are byte-identical, as are the two robbers — identity is picked on the
 buttons at boot (A cycles C1/C2 or R1/R2, B locks).
 
+**The base is a BARE micro:bit.** No robot, no motor board — power it over its USB cable
+(the operator's laptop is fine) or a micro:bit battery pack, and set it at the edge of the
+mat. Its project still needs both extensions added (the pasted file names them), but the
+program never touches the Maqueen API: it boots straight to `B`. If a base ever sits
+flashing an X instead, it was built with the robot init in it — that is the vendor
+`i2c_init()` polling forever for a robot board that is not there (fixed 2026-07-27:
+`base_main` calls `hal_init_base`, radio only).
+
 ### 4.1 Sensor polarity — 5 minutes, and it decides the sign of everything
 
 **Hold button B while powering on any robot.** The display shows five columns, one per

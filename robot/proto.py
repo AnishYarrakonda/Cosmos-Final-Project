@@ -44,42 +44,42 @@ TYPE_HALT = 6         # base  -> everyone: freeze where you are (resumable)
 TYPE_RESUME = 7       # base  -> everyone: carry on from where you froze
 
 
-def pack(mtype, rid, a, b, c):
+def pack(mtype: number, rid: number, a: number, b: number, c: number):
     return mtype * 10000000 + rid * 1000000 + a * 10000 + b * 100 + c
 
 
-def msg_type(m):
+def msg_type(m: number):
     return int(m / 10000000) % 10
 
 
-def msg_id(m):
+def msg_id(m: number):
     return int(m / 1000000) % 10
 
 
-def msg_a(m):
+def msg_a(m: number):
     return int(m / 10000) % 100
 
 
-def msg_b(m):
+def msg_b(m: number):
     return int(m / 100) % 100
 
 
-def msg_c(m):
+def msg_c(m: number):
     return m % 100
 
 
-def msg_active(m):
+def msg_active(m: number):
     """TYPE_STATE only: 1 while the sender is in play and on the road."""
     return msg_c(m) % 10
 
 
-def msg_wait(m):
+def msg_wait(m: number):
     """TYPE_STATE only: how long the sender has been stopped at a sign line,
     in WAIT_TOK_MS units, capped at 9. Zero means not waiting at a line."""
     return int(msg_c(m) / 10) % 10
 
 
-def pack_state(rid, de, frac, active, wait_tok):
+def pack_state(rid: number, de: number, frac: number, active: number, wait_tok: number):
     """A robot's own position. frac is 0.0..1.0 and travels as a percent, so
     the wire resolution is one hundredth of a road -- about 0.29 in on an arc,
     far finer than the position estimate itself is accurate.
@@ -111,11 +111,11 @@ def pack_state(rid, de, frac, active, wait_tok):
 # reflashed together, so there is no wire-compatibility concern.
 
 
-def pack_phase(phase):
+def pack_phase(phase: number):
     return pack(TYPE_PHASE, ID_BASE, phase, 0, 0)
 
 
-def pack_captured(robber_id):
+def pack_captured(robber_id: number):
     return pack(TYPE_CAPTURED, ID_BASE, robber_id, 0, 0)
 
 
@@ -131,5 +131,5 @@ def pack_resume():
     return pack(TYPE_RESUME, ID_BASE, 0, 0, 0)
 
 
-def pack_hello(rid, de):
+def pack_hello(rid: number, de: number):
     return pack(TYPE_HELLO, rid, de, 0, 0)

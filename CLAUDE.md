@@ -180,10 +180,26 @@ Consequences, all of which are load-bearing:
 
 Not available, at all: `import`, f-strings, comprehensions, generators, classes, dicts,
 sets, **tuples**, default arguments, `*args`, `try`/`except`, `with`, `assert`, `lambda`,
-`enumerate`, `zip`, `sorted`, `sum`, `any`, `all`, `float()`, `print()`, `float("inf")`.
+`enumerate`, `zip`, `sorted`, `sum`, `any`, `all`, `float()`, `print()`, `float("inf")`,
+**list repetition** (`[0.0] * 25` — build the list with a while loop and `append`),
+**module-level empty lists** (`X = []` types as `any[]` in the editor and every read
+errors — seed with one element, append the rest; function-LOCAL empty lists are fine),
+and **returning a bare comparison** (`return x != -1` types as boolean and every `== 1`
+caller becomes a type error — return 1 or 0 through an `if`). All three were found by
+pasting a build into the real editor on 2026-07-27; the gate now bans each of them.
 
 Write plain functions, flat lists, `while` loops, and constants. Return multiple values via
 module-level globals (see `rules.PROJ_DE` / `PROJ_FRAC`), not tuple unpacking.
+
+**Every function parameter MUST carry a MakeCode type annotation** — `x: number`,
+`s: str`, `w_de: List[number]` — because the editor's converter types unannotated
+parameters as `any`, and the first table indexed through one throws a wall of
+"non-numeric indexer" errors (found by pasting, 2026-07-27; the gate enforces it now).
+The annotation names are MakeCode's own; CPython evaluates annotations at def time, so
+`rules.py` defines them (`number = float`, `List = list`) inside a marked SHIM block
+that `build.py` strips from the flashed programs. Do not remove the shim, and do not
+use `int`/`float` as annotation names — the editor only knows `number`, `str`, `bool`,
+`List[...]`.
 
 **This is enforced, not advisory.** `python3 robot/build.py` runs an AST-based dialect gate
 over every source file and fails the build on any violation. Don't work around it.

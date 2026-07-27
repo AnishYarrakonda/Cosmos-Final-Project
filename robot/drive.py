@@ -45,7 +45,7 @@ junction_seen_clear = 1
 junction_deaf_until_ms = 0
 
 
-def declare_start(default_de):
+def declare_start(default_de: number):
     """Boot-time placement. Button A cycles the candidate starting road and
     shows its number; button B locks it in. This is the one absolute position
     fix the robot ever gets, so it is worth the two seconds it costs.
@@ -71,7 +71,7 @@ def declare_start(default_de):
     hal_show_ok()
 
 
-def set_cmd_speed(idx):
+def set_cmd_speed(idx: number):
     """Record what the wheels were just told to do.
 
     Every stop in the program goes through here, because the position estimate
@@ -133,7 +133,7 @@ def update_position():
         is_lost = 0
 
 
-def anchor_at(de, frac):
+def anchor_at(de: number, frac: number):
     """Hard-reset the estimate: this road, this far along, as of now.
 
     Called at every junction and after every re-entry onto the line. The whole
@@ -148,7 +148,7 @@ def anchor_at(de, frac):
     pos_last_ms = edge_start_ms
 
 
-def bar_on_junction(line_vals):
+def bar_on_junction(line_vals: List[number]):
     """Raw sensor answer: all five over tape at once.
 
     That is what a crossing looks like from underneath -- the road you are on
@@ -168,7 +168,7 @@ def bar_on_junction(line_vals):
     return 1
 
 
-def at_junction(line_vals):
+def at_junction(line_vals: List[number]):
     """Is this a NEW junction?
 
     A pivot swings the car without moving it off the crossing, so a robot that
@@ -194,7 +194,7 @@ def at_junction(line_vals):
     return 1
 
 
-def line_is_lost(line_vals):
+def line_is_lost(line_vals: List[number]):
     i = 0
     while i < NUM_LINE_SENSORS:
         if line_vals[i] == 1:
@@ -203,7 +203,7 @@ def line_is_lost(line_vals):
     return 1
 
 
-def line_error(line_vals):
+def line_error(line_vals: List[number]):
     """Weighted centroid of the lit sensors. Positive means the line is to the
     right, so the robot should steer right."""
     total = 0.0
@@ -219,7 +219,7 @@ def line_error(line_vals):
     return total / count
 
 
-def pivot_in_place(sign, ms):
+def pivot_in_place(sign: number, ms: number):
     """Swing the nose without going anywhere. sign +1 turns right, -1 turns left.
 
     Settle first. The car arrives at a crossing still rolling, and starting a
@@ -236,7 +236,7 @@ def pivot_in_place(sign, ms):
     hal_stop()
 
 
-def take_junction(turn):
+def take_junction(turn: number):
     """EXECUTE a turn, then re-anchor the position estimate. This is the moment
     all accumulated timing error is discarded.
 
@@ -291,7 +291,7 @@ def do_uturn():
     anchor_at(rev, back)
 
 
-def join_from_bank(exit_de):
+def join_from_bank(exit_de: number):
     """Drive off the building, onto the line, and TURN TO FACE THE WAY CHOSEN.
 
     The robber is parked on the bank with its nose pointing at the road, so
@@ -324,7 +324,7 @@ def join_from_bank(exit_de):
     junction_deaf_until_ms = hal_millis() + JUNCTION_CLEAR_MS
 
 
-def follow_line(line_vals, speed_pct):
+def follow_line(line_vals: List[number], speed_pct: number):
     """Proportional steering. Returns nothing; commands the motors directly."""
     global last_error_sign, lost_line_start
     now = hal_millis()

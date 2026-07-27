@@ -83,6 +83,10 @@ def drain_radio():
             return
         t = msg_type(m)
         rid = msg_id(m)
+        # DIAGNOSTIC: every packet that lands, of any type. If nothing ever
+        # shows up here with the console open, the base is not hearing the
+        # radio at all -- a group mismatch or a dead radio, not a logic bug.
+        hal_log("rx type=" + str(t) + " id=" + str(rid))
         if t == TYPE_STATE:
             if rid < N_ROBOTS:
                 w_de[rid] = msg_a(m)
@@ -152,7 +156,10 @@ def check_captures():
 
 # ---------------------------------------------------------------- boot
 
-hal_init_common()
+# hal_init_base, NOT hal_init_common: the base is a bare micro:bit, and the
+# Maqueen i2c_init inside hal_init_common blocks forever when no robot answers.
+hal_init_base()
+hal_log("base up, group=" + str(RADIO_GROUP))
 hal_show_string("B")
 
 # ---- wait for four robots, then for the operator ----

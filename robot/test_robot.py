@@ -41,6 +41,11 @@ VENDOR = {
 BUILTINS = {
     "True", "False", "None", "int", "str", "len", "range", "abs", "min", "max",
     "round", "list", "bool", "global",
+    # MakeCode's own type names, legal only in annotations. The builds carry an
+    # annotation on every parameter (the editor demands one), and the shim that
+    # gives these names CPython values is stripped from the builds -- so here
+    # they resolve as the editor's types, which is exactly what they are.
+    "number", "List",
 }
 
 

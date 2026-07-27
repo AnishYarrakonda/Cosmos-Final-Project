@@ -136,6 +136,8 @@ def drain_radio():
         if m == -1:
             return
         t = msg_type(m)
+        # DIAGNOSTIC: every packet that lands, of any type.
+        hal_log("cop " + str(MY_ID) + " rx type=" + str(t))
         if t == TYPE_STATE:
             rid = msg_id(m)
             if rid != MY_ID and rid < N_ROBOTS:
@@ -202,6 +204,7 @@ if MY_ID == ID_COP_1:
 else:
     declare_start(COP_2_START_DE)
 hal_radio_send(pack_hello(MY_ID, my_de))
+hal_log("cop " + str(MY_ID) + " up, group=" + str(RADIO_GROUP) + ", tx hello de=" + str(my_de))
 hal_clear_display()
 
 
@@ -265,6 +268,7 @@ while True:
         if now - last_hello_ms >= 1000:
             last_hello_ms = now
             hal_radio_send(pack_hello(MY_ID, my_de))
+            hal_log("cop " + str(MY_ID) + " tx hello (retry)")
         hal_pause(50)
         continue
 

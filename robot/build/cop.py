@@ -288,6 +288,7 @@ REROUTE_HOLD_MS = 6000
 BLOCKED_SPEED_IN_S = 1.00
 # === END GENERATED TABLES ===
 
+
 # Sentinel for "no distance yet" / "unreachable". MakeCode has no float("inf")
 # and comparisons against a plain large number behave identically here because
 # every real distance on this mat is under 120 inches.
@@ -306,10 +307,21 @@ EPS = 0.0001
 #: Junction-to-junction distances with the CLOSED roads taken out. Refreshed once
 #: per decision by set_open_roads; identical to NODE_DIST_FLAT while nothing is
 #: shut, which is every run until the first capture.
-OPEN_DIST_FLAT = [0.0] * 25
+#:
+#: Built with a loop, not `[0.0] * 25`: list repetition is one more thing the
+#: MakeCode dialect does not have -- the editor turned it into a TODO node and
+#: every index into the table became a type error. And SEEDED with one element,
+#: not grown from `[]`: a module-level empty list types as `any[]` in the
+#: editor and every read of it errors too. Both found by pasting the build into
+#: the real editor, which is what the build is for.
+OPEN_DIST_FLAT = [0.0]
+_odf_i = 1
+while _odf_i < N_NODES * N_NODES:
+    OPEN_DIST_FLAT.append(0.0)
+    _odf_i = _odf_i + 1
 
 
-def set_open_roads(bars):
+def set_open_roads(bars: List[number]):
     """Re-solve junction-to-junction distances with the closed roads removed.
 
     Five nodes. Floyd-Warshall over five nodes is 125 comparisons and it runs on
@@ -360,19 +372,19 @@ def set_open_roads(bars):
         k = k + 1
 
 
-def node_dist(a, b):
+def node_dist(a: number, b: number):
     """Shortest distance between two junctions, inches, ALONG OPEN ROADS.
     Table lookup only -- set_open_roads did the solve once for this decision."""
     return OPEN_DIST_FLAT[a * N_NODES + b]
 
 
-def node_dist_physical(a, b):
+def node_dist_physical(a: number, b: number):
     """Shortest distance ignoring closures. Used by geodesic(), which measures
     how far apart two bodies are and must not change because a road shut."""
     return NODE_DIST_FLAT[a * N_NODES + b]
 
 
-def edge_coord(de, frac):
+def edge_coord(de: number, frac: number):
     """Position along the PHYSICAL road, measured in that road's own canonical
     direction. Two robots on the same road may hold opposite directed edges, so
     their fracs are not comparable until both are expressed this way."""
@@ -383,7 +395,7 @@ def edge_coord(de, frac):
     return along
 
 
-def geodesic(de_a, frac_a, de_b, frac_b):
+def geodesic(de_a: number, frac_a: number, de_b: number, frac_b: number):
     """Shortest distance along the roads between two positions, inches.
 
     Both robots sit part-way along a road, so any route has to leave via one
@@ -418,7 +430,7 @@ def geodesic(de_a, frac_a, de_b, frac_b):
     return best
 
 
-def dist_node_to_pos(node, t_de, t_frac):
+def dist_node_to_pos(node: number, t_de: number, t_frac: number):
     """Distance from a junction to a position part-way along some road."""
     L = DE_LEN[t_de]
     back = t_frac * L
@@ -429,7 +441,7 @@ def dist_node_to_pos(node, t_de, t_frac):
     return d1
 
 
-def dist_after_turn(out_de, t_de, t_frac):
+def dist_after_turn(out_de: number, t_de: number, t_frac: number):
     """Distance to a target GIVEN that you commit to driving down out_de.
 
     Scored from the FAR end of out_de, not from the junction you are standing
@@ -448,7 +460,7 @@ def dist_after_turn(out_de, t_de, t_frac):
     return DE_LEN[out_de] + dist_node_to_pos(DE_HEAD[out_de], t_de, t_frac)
 
 
-def dist_ahead(de, frac, t_de, t_frac):
+def dist_ahead(de: number, frac: number, t_de: number, t_frac: number):
     """Distance to a target given that I commit to driving FORWARD from where I
     am now -- part-way along a road, not standing on a junction.
 
@@ -487,7 +499,7 @@ def dist_ahead(de, frac, t_de, t_frac):
     return (1.0 - frac) * L + dist_node_to_pos(DE_HEAD[de], t_de, t_frac)
 
 
-def usable_road(de, frac, t_de, t_frac):
+def usable_road(de: number, frac: number, t_de: number, t_frac: number):
     """How much road I ACTUALLY get in this direction before I meet that robot.
 
     Not the same as the distance to it, and the difference is the whole point.
@@ -524,7 +536,7 @@ def usable_road(de, frac, t_de, t_frac):
     return mine
 
 
-def nearest_cop_ahead(de, frac, w_de, w_frac, w_ok):
+def nearest_cop_ahead(de: number, frac: number, w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """Usable road in this direction before the closest cop stops it being road.
     BIG when no cop is audible, which reads as 'that way is completely clear'."""
     best = BIG
@@ -538,16 +550,21 @@ def nearest_cop_ahead(de, frac, w_de, w_frac, w_ok):
     return best
 
 
-def turn_is_legal(de, turn):
-    return TRANSITION_FLAT[de * N_TURNS + turn] != -1
+def turn_is_legal(de: number, turn: number):
+    """1 or 0, never a bare comparison: MakeCode types `x != -1` as boolean,
+    and the caller comparing that against 1 is a type error in the editor.
+    Everything in this dialect speaks integer flags."""
+    if TRANSITION_FLAT[de * N_TURNS + turn] != -1:
+        return 1
+    return 0
 
 
-def turn_result(de, turn):
+def turn_result(de: number, turn: number):
     """Directed edge entered by taking `turn` at the far end of `de`, or -1."""
     return TRANSITION_FLAT[de * N_TURNS + turn]
 
 
-def first_legal_turn(de):
+def first_legal_turn(de: number):
     """Last-resort fallback. Every junction on this mat has at least one exit,
     so this only ever returns -1 if the topology tables are corrupt."""
     t = 0
@@ -580,7 +597,7 @@ PROJ_DE = 0
 PROJ_FRAC = 0.0
 
 
-def project_ahead(de, frac, ahead_in):
+def project_ahead(de: number, frac: number, ahead_in: number):
     """Where a robot ends up if it drives `ahead_in` inches without leaving the
     road it is on, taking the loop continuation at each junction.
 
@@ -632,7 +649,7 @@ set_open_roads([0, 0, 0, 0, 0, 0, 0, 0])
 # TARGET SELECTION
 # ----------------------------------------------------------------------------
 
-def choose_target(w_de, w_frac, w_ok):
+def choose_target(w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """Which robber BOTH cops go after. Returns a robot id, or -1 if none left.
 
     Scored by the sum of both cops' distances, so the answer is the robber the
@@ -682,7 +699,7 @@ def new_bars():
     return [0, 0, 0, 0, 0, 0, 0, 0]
 
 
-def bars_copy(bars):
+def bars_copy(bars: List[number]):
     out = new_bars()
     e = 0
     while e < N_EDGES:
@@ -691,7 +708,7 @@ def bars_copy(bars):
     return out
 
 
-def bars_add(bars, edge):
+def bars_add(bars: List[number], edge: number):
     """A COPY with `edge` shut. Copied rather than mutated: callers hold on to
     the hard closures and add their own temporary bars to them, and a shared list
     quietly mutated in place would make one robot's reroute bar everybody's."""
@@ -702,7 +719,7 @@ def bars_add(bars, edge):
     return out
 
 
-def bars_or(a, b):
+def bars_or(a: List[number], b: List[number]):
     out = bars_copy(a)
     e = 0
     while e < N_EDGES:
@@ -712,13 +729,13 @@ def bars_or(a, b):
     return out
 
 
-def turn_is_barred(out_de, bars):
+def turn_is_barred(out_de: number, bars: List[number]):
     """1 if entering out_de is off limits. Physical, not directed: a road you
     cannot get down is equally impassable in either direction."""
     return bars[DE_EDGE[out_de]]
 
 
-def node_bars(node):
+def node_bars(node: number):
     """Every physical road that meets this junction, shut."""
     bars = new_bars()
     de = 0
@@ -729,7 +746,7 @@ def node_bars(node):
     return bars
 
 
-def corpse_bars(w_de, w_frac, w_dead):
+def corpse_bars(w_de: List[number], w_frac: List[number], w_dead: List[number]):
     """The roads a captured robber has CLOSED. For everybody, permanently.
 
     A caught robber stops where it is and stays there. It is not an obstacle to
@@ -775,7 +792,7 @@ def corpse_bars(w_de, w_frac, w_dead):
     return bars
 
 
-def block_bars(w_de, w_frac, w_dead, avoid_edge):
+def block_bars(w_de: List[number], w_frac: List[number], w_dead: List[number], avoid_edge: number):
     """Every road this robot may not enter: the ones a corpse has closed, plus
     the one it recently gave up trying to get down.
 
@@ -788,7 +805,7 @@ def block_bars(w_de, w_frac, w_dead, avoid_edge):
     return bars_add(corpse_bars(w_de, w_frac, w_dead), avoid_edge)
 
 
-def corpse_gap_ahead(de, frac, w_de, w_frac, w_dead):
+def corpse_gap_ahead(de: number, frac: number, w_de: List[number], w_frac: List[number], w_dead: List[number]):
     """Inches of road between me and the nearest corpse in FRONT of me on this
     road, or BIG if there is none.
 
@@ -817,7 +834,7 @@ def corpse_gap_ahead(de, frac, w_de, w_frac, w_dead):
     return best
 
 
-def best_turn_toward(my_de, t_de, t_frac, bars):
+def best_turn_toward(my_de: number, t_de: number, t_frac: number, bars: List[number]):
     """Legal turn that most reduces distance to the target, skipping any turn
     onto a barred road.
 
@@ -841,7 +858,7 @@ def best_turn_toward(my_de, t_de, t_frac, bars):
     return best_t
 
 
-def patrol_turn_avoiding(my_de, bars):
+def patrol_turn_avoiding(my_de: number, bars: List[number]):
     """Outer-loop continuation, unless that road is blocked -- then any other
     legal road. A patrolling cop that keeps turning back into a stalled robot
     never completes its lap."""
@@ -861,7 +878,7 @@ def patrol_turn_avoiding(my_de, bars):
     return first_legal_turn(my_de)
 
 
-def inbound_turn(my_de, bars):
+def inbound_turn(my_de: number, bars: List[number]):
     """The turn at this junction that puts the cop on a spoke into the hub.
 
     Found by asking which turn lands on a road whose HEAD is the hub, rather
@@ -886,7 +903,7 @@ def inbound_turn(my_de, bars):
     return patrol_turn_avoiding(my_de, bars)
 
 
-def edge_is_occupied(edge, me, w_de, w_ok):
+def edge_is_occupied(edge: number, me: number, w_de: List[number], w_ok: List[number]):
     """1 if any robot other than `me` that we can currently hear is on this road."""
     i = 0
     while i < N_ROBOTS:
@@ -898,7 +915,7 @@ def edge_is_occupied(edge, me, w_de, w_ok):
     return 0
 
 
-def hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars):
+def hub_exit_turn(me: number, my_de: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
     """Which way to leave the four-way stop at the hub: the clear exit whose far
     junction is FURTHEST from where the other cop actually is.
 
@@ -999,7 +1016,7 @@ def patrol_plan_reset():
     PP_ROT[1] = 2
 
 
-def hub_rotation_turn(me, my_de, w_de, w_frac, w_ok, bars):
+def hub_rotation_turn(me: number, my_de: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
     """The hub exit for this circuit: the PP_ROT[me]-th of the legal, open,
     unoccupied exits, advancing the rotation so the NEXT circuit leaves by a
     different spoke. Seeded differently per cop, so the two cops work
@@ -1028,7 +1045,7 @@ def hub_rotation_turn(me, my_de, w_de, w_frac, w_ok, bars):
     return pick
 
 
-def patrol_plan_turn(me, w_de, w_frac, w_ok, bars):
+def patrol_plan_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
     """Which way a patrolling cop turns: laps alternating with hub circuits.
 
     Mode 0 (lap): follow the outer loop. Every NEW rim road entered counts one
@@ -1090,12 +1107,12 @@ def patrol_plan_turn(me, w_de, w_frac, w_ok, bars):
     return patrol_turn_avoiding(my_de, bars)
 
 
-def dist_to_next_node(de, frac):
+def dist_to_next_node(de: number, frac: number):
     """Inches of road left before the junction this road is heading into."""
     return (1.0 - frac) * DE_LEN[de]
 
 
-def at_sign_line(de, frac):
+def at_sign_line(de: number, frac: number):
     """1 when this robot has reached the stop line at a SIGNED junction.
 
     Signs live at junctions, listed per node in SIGN_AT_NODE (baked from
@@ -1109,7 +1126,7 @@ def at_sign_line(de, frac):
     return 1
 
 
-def in_node_box(node, de, frac):
+def in_node_box(node: number, de: number, frac: number):
     """1 while a robot is within STOP_CLEAR_IN of that junction, either side.
 
     Both approaching and leaving count. A junction is one crossing point, and a
@@ -1127,7 +1144,7 @@ def in_node_box(node, de, frac):
     return 0
 
 
-def in_sign_zone(de, frac):
+def in_sign_zone(de: number, frac: number):
     """1 while this robot is within STOP_CLEAR_IN of a SIGNED junction, either
     side of it. This is the region where a stationary robot ahead is somebody
     doing the four-way stop, not a blocked lane -- the blocked-lane U-turn is
@@ -1142,7 +1159,7 @@ def in_sign_zone(de, frac):
     return 0
 
 
-def sign_speed_cap(phase, dist_in):
+def sign_speed_cap(phase: number, dist_in: number):
     """Speed cap on the approach to a stop sign, or -1 for "no cap".
 
     dist_in is inches of road left before the signed junction (BIG when the
@@ -1166,7 +1183,7 @@ def sign_speed_cap(phase, dist_in):
     return SPD_STOP
 
 
-def wait_token(held_ms):
+def wait_token(held_ms: number):
     """How long I have been stopped at a sign line, in WAIT_TOK_MS units,
     capped at the single decimal digit the radio packet has room for. Rounded
     DOWN, so nobody over-claims their place in the queue."""
@@ -1176,7 +1193,7 @@ def wait_token(held_ms):
     return t
 
 
-def right_of_way_hold(me, w_de, w_frac, w_ok, w_wait, held_ms):
+def right_of_way_hold(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_wait: List[number], held_ms: number):
     """1 = sit still at the sign line, 0 = cross. First to stop goes first.
 
     Rules, in order:
@@ -1242,7 +1259,7 @@ def right_of_way_hold(me, w_de, w_frac, w_ok, w_wait, held_ms):
     return 0
 
 
-def escape_turn(my_de, w_de, w_frac, w_dead):
+def escape_turn(my_de: number, w_de: List[number], w_frac: List[number], w_dead: List[number]):
     """Every road out is shut. Take the one that puts the most road between me
     and the nearest wreck.
 
@@ -1276,7 +1293,7 @@ def escape_turn(my_de, w_de, w_frac, w_dead):
     return best_t
 
 
-def cop_turn(me, w_de, w_frac, w_ok, w_dead, target, phase, bars):
+def cop_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_dead: List[number], target: number, phase: number, bars: List[number]):
     """Which way this cop turns at the junction it is arriving at.
 
     PATROL  -- run the patrol plan: outer laps alternating with circuits
@@ -1365,7 +1382,7 @@ def cop_turn(me, w_de, w_frac, w_ok, w_dead, target, phase, bars):
     return t
 
 
-def corpse_speed(de, frac, w_de, w_frac, w_dead):
+def corpse_speed(de: number, frac: number, w_de: List[number], w_frac: List[number], w_dead: List[number]):
     """Speed forced by a corpse ahead on this road, or -1 for "nothing to say".
 
     Two bands, and they are the same shape as the stop sign: ease off while it
@@ -1387,7 +1404,7 @@ def corpse_speed(de, frac, w_de, w_frac, w_dead):
     return -1
 
 
-def cop_gap_speed_cap(me, w_de, w_frac, w_ok):
+def cop_gap_speed_cap(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """Patrol spacing behind the partner, from radio positions alone: the cap
     this cop's speed must not exceed, or -1 for "no cap".
 
@@ -1424,7 +1441,7 @@ def cop_gap_speed_cap(me, w_de, w_frac, w_ok):
     return SPD_STOP
 
 
-def cop_speed(me, w_de, w_frac, w_ok, w_dead, target, phase):
+def cop_speed(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_dead: List[number], target: number, phase: number):
     """Speed index for a cop.
 
     In PURSUIT a cop never STOPs: with equal speeds on both teams, a stationary
@@ -1459,7 +1476,7 @@ def cop_speed(me, w_de, w_frac, w_ok, w_dead, target, phase):
 # ROBBER
 # ----------------------------------------------------------------------------
 
-def nearest_cop_after_turn(out_de, w_de, w_frac, w_ok):
+def nearest_cop_after_turn(out_de: number, w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """Usable road down out_de before the closest cop stops it being road.
 
     A robber choosing a turn is standing ON the junction, which is the tail of
@@ -1470,13 +1487,13 @@ def nearest_cop_after_turn(out_de, w_de, w_frac, w_ok):
     return nearest_cop_ahead(out_de, 0.0, w_de, w_frac, w_ok)
 
 
-def robber_partner(me):
+def robber_partner(me: number):
     if me == ID_ROB_1:
         return ID_ROB_2
     return ID_ROB_1
 
 
-def road_touches_hub(de):
+def road_touches_hub(de: number):
     """1 if this road is one of the spokes -- either end of it is the hub."""
     if DE_HEAD[de] == NODE_HUB:
         return 1
@@ -1485,7 +1502,7 @@ def road_touches_hub(de):
     return 0
 
 
-def route_bonus(me, my_de, out_de):
+def route_bonus(me: number, my_de: number, out_de: number):
     """Inches of equivalent safety for a road matching this robber's half of the
     city, at the FIRST junction out of the bank only. ROB_1 goes through the
     middle, ROB_2 stays on the rim.
@@ -1532,7 +1549,7 @@ def route_bonus(me, my_de, out_de):
     return 0.0
 
 
-def robber_turn(me, w_de, w_frac, w_ok, w_dead, phase, bars):
+def robber_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_dead: List[number], phase: number, bars: List[number]):
     """Which way this robber turns. Maximise distance from the nearest cop,
     with three corrections that matter more than the raw score:
 
@@ -1622,7 +1639,7 @@ def robber_turn(me, w_de, w_frac, w_ok, w_dead, phase, bars):
     return best_t
 
 
-def robber_speed(me, w_de, w_frac, w_ok, w_dead, phase):
+def robber_speed(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_dead: List[number], phase: number):
     """Robbers run flat out whenever they are loose. There is no situation
     where a slower robber survives longer -- the cops move at the same speed."""
     if phase != PHASE_PURSUIT:
@@ -1633,7 +1650,7 @@ def robber_speed(me, w_de, w_frac, w_ok, w_dead, phase):
     return SPD_FAST
 
 
-def robber_exit_de(me, w_de, w_frac, w_ok):
+def robber_exit_de(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """Which way round to join the line when coming off the bank.
 
     SAFETY, AND NOTHING ELSE. Both robbers ask the same question about the same
@@ -1667,7 +1684,7 @@ def robber_exit_de(me, w_de, w_frac, w_ok):
     return a
 
 
-def bank_exit_clear_in(w_de, w_frac, w_ok):
+def bank_exit_clear_in(w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """Usable road out of the bank, the BETTER of the two directions along its
     road, measured from the join point with the same arithmetic robber_exit_de
     uses to choose between them. Asks about the BANK, not about any robber, so
@@ -1679,7 +1696,7 @@ def bank_exit_clear_in(w_de, w_frac, w_ok):
     return a
 
 
-def robber_breakout_clear(w_de, w_frac, w_ok):
+def robber_breakout_clear(w_de: List[number], w_frac: List[number], w_ok: List[number]):
     """1 when this decision's radio picture says leaving the bank is
     survivable: at least one way out has BREAKOUT_CLEAR_IN of USABLE road.
 
@@ -1702,7 +1719,7 @@ def robber_breakout_clear(w_de, w_frac, w_ok):
     return 0
 
 
-def robber_breakout(clear_streak, armed_ms):
+def robber_breakout(clear_streak: number, armed_ms: number):
     """1 = go, now. The robbers are ARMED by the pursuit broadcast but pick
     their own moment: BREAKOUT_STREAK consecutive clear decisions -- one clear
     radio frame is one packet, not a gap in traffic -- or BREAKOUT_PATIENCE_MS
@@ -1720,7 +1737,7 @@ def robber_breakout(clear_streak, armed_ms):
 # CAPTURE  (evaluated by the base station; duplicated nowhere else)
 # ----------------------------------------------------------------------------
 
-def cops_within_radius(w_de, w_frac, w_ok, r):
+def cops_within_radius(w_de: List[number], w_frac: List[number], w_ok: List[number], r: number):
     """How many cops are currently inside CAPTURE_RADIUS_IN of robber r."""
     n = 0
     c = ID_COP_1
@@ -1732,7 +1749,7 @@ def cops_within_radius(w_de, w_frac, w_ok, r):
     return n
 
 
-def capture_test(w_de, w_frac, w_ok, r):
+def capture_test(w_de: List[number], w_frac: List[number], w_ok: List[number], r: number):
     """1 if robber r satisfies the instantaneous capture condition.
 
     This is only half the rule. The caller must also require it to hold for
@@ -1750,7 +1767,7 @@ def capture_test(w_de, w_frac, w_ok, r):
 # LOCALIZATION
 # ----------------------------------------------------------------------------
 
-def frac_from_elapsed(de, elapsed_ms, speed_ips):
+def frac_from_elapsed(de: number, elapsed_ms: number, speed_ips: number):
     """How far along the current road we must be, from time and commanded speed.
 
     Deliberately NOT from the wheel encoders. The Maqueen extension exposes a
@@ -1770,7 +1787,7 @@ def frac_from_elapsed(de, elapsed_ms, speed_ips):
     return f
 
 
-def edge_travel_ms(de, speed_ips):
+def edge_travel_ms(de: number, speed_ips: number):
     """Nominal time to drive the whole of a road. A junction that has not
     arrived by a comfortable multiple of this means we are lost."""
     if speed_ips <= 0.0:
@@ -1828,42 +1845,42 @@ TYPE_HALT = 6         # base  -> everyone: freeze where you are (resumable)
 TYPE_RESUME = 7       # base  -> everyone: carry on from where you froze
 
 
-def pack(mtype, rid, a, b, c):
+def pack(mtype: number, rid: number, a: number, b: number, c: number):
     return mtype * 10000000 + rid * 1000000 + a * 10000 + b * 100 + c
 
 
-def msg_type(m):
+def msg_type(m: number):
     return int(m / 10000000) % 10
 
 
-def msg_id(m):
+def msg_id(m: number):
     return int(m / 1000000) % 10
 
 
-def msg_a(m):
+def msg_a(m: number):
     return int(m / 10000) % 100
 
 
-def msg_b(m):
+def msg_b(m: number):
     return int(m / 100) % 100
 
 
-def msg_c(m):
+def msg_c(m: number):
     return m % 100
 
 
-def msg_active(m):
+def msg_active(m: number):
     """TYPE_STATE only: 1 while the sender is in play and on the road."""
     return msg_c(m) % 10
 
 
-def msg_wait(m):
+def msg_wait(m: number):
     """TYPE_STATE only: how long the sender has been stopped at a sign line,
     in WAIT_TOK_MS units, capped at 9. Zero means not waiting at a line."""
     return int(msg_c(m) / 10) % 10
 
 
-def pack_state(rid, de, frac, active, wait_tok):
+def pack_state(rid: number, de: number, frac: number, active: number, wait_tok: number):
     """A robot's own position. frac is 0.0..1.0 and travels as a percent, so
     the wire resolution is one hundredth of a road -- about 0.29 in on an arc,
     far finer than the position estimate itself is accurate.
@@ -1895,11 +1912,11 @@ def pack_state(rid, de, frac, active, wait_tok):
 # reflashed together, so there is no wire-compatibility concern.
 
 
-def pack_phase(phase):
+def pack_phase(phase: number):
     return pack(TYPE_PHASE, ID_BASE, phase, 0, 0)
 
 
-def pack_captured(robber_id):
+def pack_captured(robber_id: number):
     return pack(TYPE_CAPTURED, ID_BASE, robber_id, 0, 0)
 
 
@@ -1915,7 +1932,7 @@ def pack_resume():
     return pack(TYPE_RESUME, ID_BASE, 0, 0, 0)
 
 
-def pack_hello(rid, de):
+def pack_hello(rid: number, de: number):
     return pack(TYPE_HELLO, rid, de, 0, 0)
 
 
@@ -1961,6 +1978,15 @@ def hal_init_common():
     radio.set_group(RADIO_GROUP)
 
 
+def hal_init_base():
+    # The base station is a BARE micro:bit -- no Maqueen underneath it. The
+    # vendor's i2c_init() loops forever polling the robot board's version
+    # register (flashing an X on the display) until it answers, so calling it
+    # with no robot attached hangs the base at boot. The radio is the only
+    # hardware the base owns.
+    radio.set_group(RADIO_GROUP)
+
+
 def hal_init_camera():
     # COLOR_RECOGNITION, not tag recognition. The HuskyLens runs ONE algorithm
     # at a time and the only thing this project asks of it is "is there a red
@@ -1971,7 +1997,7 @@ def hal_init_camera():
     huskylens.init_mode(protocolAlgorithm.ALGORITHM_COLOR_RECOGNITION)
 
 
-def hal_motors(left_pct, right_pct):
+def hal_motors(left_pct: number, right_pct: number):
     # The extension takes an UNSIGNED 0..255 speed plus a separate direction
     # enum -- there is no signed form -- so sign and magnitude are split here.
     # Percent stays the interface to the rest of the program; this is the only
@@ -2089,7 +2115,7 @@ def hal_red_in_view():
     return huskylens.is_appear(RED_LEARNED_ID, HUSKYLENSResultType_t.HUSKYLENS_RESULT_BLOCK)
 
 
-def hal_set_rgb(r, g, b):
+def hal_set_rgb(r: number, g: number, b: number):
     # The board exposes a fixed palette on this path rather than free 24-bit
     # colour, so the (r, g, b) contract is honoured by snapping to the nearest
     # palette entry. Only primaries are ever requested by this project.
@@ -2111,11 +2137,11 @@ def hal_set_rgb(r, g, b):
     maqueenPlusV2.set_rgbl_led(maqueenPlusV2.DirectionType.ALL, c)
 
 
-def hal_show_string(text):
+def hal_show_string(text: str):
     basic.show_string(text)
 
 
-def hal_show_number(n):
+def hal_show_number(n: number):
     basic.show_number(n)
 
 
@@ -2131,8 +2157,16 @@ def hal_clear_display():
     basic.clear_screen()
 
 
-def hal_radio_send(n):
+def hal_radio_send(n: number):
     radio.send_number(n)
+
+
+def hal_log(text: str):
+    # Serial, not print() -- print() does not exist in this dialect. Only
+    # visible with the micro:bit connected over USB and the editor's console
+    # panel open; costs nothing when nobody is watching, so it is left in
+    # rather than stripped after bring-up.
+    serial.write_line(text)
 
 
 def hal_radio_recv():
@@ -2162,7 +2196,7 @@ def hal_millis():
     return input.running_time()
 
 
-def hal_pause(ms):
+def hal_pause(ms: number):
     basic.pause(ms)
 
 
@@ -2217,7 +2251,7 @@ junction_seen_clear = 1
 junction_deaf_until_ms = 0
 
 
-def declare_start(default_de):
+def declare_start(default_de: number):
     """Boot-time placement. Button A cycles the candidate starting road and
     shows its number; button B locks it in. This is the one absolute position
     fix the robot ever gets, so it is worth the two seconds it costs.
@@ -2243,7 +2277,7 @@ def declare_start(default_de):
     hal_show_ok()
 
 
-def set_cmd_speed(idx):
+def set_cmd_speed(idx: number):
     """Record what the wheels were just told to do.
 
     Every stop in the program goes through here, because the position estimate
@@ -2305,7 +2339,7 @@ def update_position():
         is_lost = 0
 
 
-def anchor_at(de, frac):
+def anchor_at(de: number, frac: number):
     """Hard-reset the estimate: this road, this far along, as of now.
 
     Called at every junction and after every re-entry onto the line. The whole
@@ -2320,7 +2354,7 @@ def anchor_at(de, frac):
     pos_last_ms = edge_start_ms
 
 
-def bar_on_junction(line_vals):
+def bar_on_junction(line_vals: List[number]):
     """Raw sensor answer: all five over tape at once.
 
     That is what a crossing looks like from underneath -- the road you are on
@@ -2340,7 +2374,7 @@ def bar_on_junction(line_vals):
     return 1
 
 
-def at_junction(line_vals):
+def at_junction(line_vals: List[number]):
     """Is this a NEW junction?
 
     A pivot swings the car without moving it off the crossing, so a robot that
@@ -2366,7 +2400,7 @@ def at_junction(line_vals):
     return 1
 
 
-def line_is_lost(line_vals):
+def line_is_lost(line_vals: List[number]):
     i = 0
     while i < NUM_LINE_SENSORS:
         if line_vals[i] == 1:
@@ -2375,7 +2409,7 @@ def line_is_lost(line_vals):
     return 1
 
 
-def line_error(line_vals):
+def line_error(line_vals: List[number]):
     """Weighted centroid of the lit sensors. Positive means the line is to the
     right, so the robot should steer right."""
     total = 0.0
@@ -2391,7 +2425,7 @@ def line_error(line_vals):
     return total / count
 
 
-def pivot_in_place(sign, ms):
+def pivot_in_place(sign: number, ms: number):
     """Swing the nose without going anywhere. sign +1 turns right, -1 turns left.
 
     Settle first. The car arrives at a crossing still rolling, and starting a
@@ -2408,7 +2442,7 @@ def pivot_in_place(sign, ms):
     hal_stop()
 
 
-def take_junction(turn):
+def take_junction(turn: number):
     """EXECUTE a turn, then re-anchor the position estimate. This is the moment
     all accumulated timing error is discarded.
 
@@ -2463,7 +2497,7 @@ def do_uturn():
     anchor_at(rev, back)
 
 
-def join_from_bank(exit_de):
+def join_from_bank(exit_de: number):
     """Drive off the building, onto the line, and TURN TO FACE THE WAY CHOSEN.
 
     The robber is parked on the bank with its nose pointing at the road, so
@@ -2496,7 +2530,7 @@ def join_from_bank(exit_de):
     junction_deaf_until_ms = hal_millis() + JUNCTION_CLEAR_MS
 
 
-def follow_line(line_vals, speed_pct):
+def follow_line(line_vals: List[number], speed_pct: number):
     """Proportional steering. Returns nothing; commands the motors directly."""
     global last_error_sign, lost_line_start
     now = hal_millis()
@@ -2677,6 +2711,8 @@ def drain_radio():
         if m == -1:
             return
         t = msg_type(m)
+        # DIAGNOSTIC: every packet that lands, of any type.
+        hal_log("cop " + str(MY_ID) + " rx type=" + str(t))
         if t == TYPE_STATE:
             rid = msg_id(m)
             if rid != MY_ID and rid < N_ROBOTS:
@@ -2743,6 +2779,7 @@ if MY_ID == ID_COP_1:
 else:
     declare_start(COP_2_START_DE)
 hal_radio_send(pack_hello(MY_ID, my_de))
+hal_log("cop " + str(MY_ID) + " up, group=" + str(RADIO_GROUP) + ", tx hello de=" + str(my_de))
 hal_clear_display()
 
 
@@ -2806,6 +2843,7 @@ while True:
         if now - last_hello_ms >= 1000:
             last_hello_ms = now
             hal_radio_send(pack_hello(MY_ID, my_de))
+            hal_log("cop " + str(MY_ID) + " tx hello (retry)")
         hal_pause(50)
         continue
 
@@ -2941,7 +2979,7 @@ while True:
 # inbox it writes into exists.
 # ----------------------------------------------------------------------------
 
-def on_received_number(receivedNumber):
+def on_received_number(receivedNumber: number):
     global radio_inbox_n
     if radio_inbox_n < RADIO_INBOX_MAX:
         radio_inbox[radio_inbox_n] = receivedNumber
