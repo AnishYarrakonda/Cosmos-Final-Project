@@ -218,6 +218,13 @@ def main():
     print("Built micro:bit programs -- static gate\n")
     for name in ("cop", "robber", "base"):
         check_program(name)
+        path = os.path.join(HERE, "build", name + ".py")
+        with open(path) as fh:
+            built = fh.read()
+        registration = built.find("radio.on_received_number(on_received_number)")
+        role_marker = built.find("# ---- " + name + "_main.py")
+        check("%s: radio handler registered before role main" % name,
+              registration >= 0 and registration < role_marker)
         print()
     print("RESULT: %s" % ("PASS" if not FAILURES else "FAIL"))
     for f in FAILURES:

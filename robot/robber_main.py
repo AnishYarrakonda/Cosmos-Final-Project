@@ -116,6 +116,7 @@ def drain_radio():
         if m == -1:
             return
         t = msg_type(m)
+        hal_log("robber " + str(MY_ID) + " rx type=" + str(t) + " id=" + str(msg_id(m)) + " raw=" + str(m))
         if t == TYPE_STATE:
             rid = msg_id(m)
             if rid != MY_ID and rid < N_ROBOTS:
@@ -131,6 +132,7 @@ def drain_radio():
             # running robber in the road until the next PURSUIT re-broadcast.
             if msg_a(m) > phase:
                 phase = msg_a(m)
+                hal_log("robber " + str(MY_ID) + " phase=" + str(phase))
         elif t == TYPE_CAPTURED:
             rid = msg_a(m)
             if rid < N_ROBOTS:

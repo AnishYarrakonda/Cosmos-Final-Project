@@ -2200,6 +2200,21 @@ def hal_pause(ms: number):
     basic.pause(ms)
 
 
+
+# ----------------------------------------------------------------------------
+# Radio receive handler. Inserted immediately after hal.py: the inbox already
+# exists there, and registration must happen before role_main's permanent loop.
+# ----------------------------------------------------------------------------
+
+def on_received_number(receivedNumber: number):
+    global radio_inbox_n
+    if radio_inbox_n < RADIO_INBOX_MAX:
+        radio_inbox[radio_inbox_n] = receivedNumber
+        radio_inbox_n = radio_inbox_n + 1
+
+radio.on_received_number(on_received_number)
+
+
 # --------------------------------------------------------------------------
 # ---- base_main.py
 # --------------------------------------------------------------------------
@@ -2322,7 +2337,9 @@ def broadcast_phase():
     now = hal_millis()
     if now - last_phase_ms >= 1000:
         last_phase_ms = now
-        hal_radio_send(pack_phase(phase))
+        packet = pack_phase(phase)
+        hal_radio_send(packet)
+        hal_log("base tx phase=" + str(phase) + " raw=" + str(packet))
 
 
 def check_captures():
@@ -2465,19 +2482,3 @@ while True:
         hal_pause(500)
 
     hal_pause(20)
-
-
-
-# ----------------------------------------------------------------------------
-# Radio receive handler. Registered last, once, at the very bottom -- MakeCode
-# runs module-level code top to bottom and the handler must not fire before the
-# inbox it writes into exists.
-# ----------------------------------------------------------------------------
-
-def on_received_number(receivedNumber: number):
-    global radio_inbox_n
-    if radio_inbox_n < RADIO_INBOX_MAX:
-        radio_inbox[radio_inbox_n] = receivedNumber
-        radio_inbox_n = radio_inbox_n + 1
-
-radio.on_received_number(on_received_number)

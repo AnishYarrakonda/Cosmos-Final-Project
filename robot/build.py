@@ -34,9 +34,8 @@ PROGRAMS = {
 RADIO_HANDLER = '''
 
 # ----------------------------------------------------------------------------
-# Radio receive handler. Registered last, once, at the very bottom -- MakeCode
-# runs module-level code top to bottom and the handler must not fire before the
-# inbox it writes into exists.
+# Radio receive handler. Inserted immediately after hal.py: the inbox already
+# exists there, and registration must happen before role_main's permanent loop.
 # ----------------------------------------------------------------------------
 
 def on_received_number(receivedNumber: number):
@@ -245,7 +244,8 @@ def build_one(name, parts):
         chunks.append("# ---- %s" % part)
         chunks.append("# " + "-" * 74 + "\n")
         chunks.append(body)
-    chunks.append(RADIO_HANDLER)
+        if part == "hal.py":
+            chunks.append(RADIO_HANDLER)
     return "\n".join(chunks)
 
 

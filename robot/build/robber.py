@@ -2200,6 +2200,21 @@ def hal_pause(ms: number):
     basic.pause(ms)
 
 
+
+# ----------------------------------------------------------------------------
+# Radio receive handler. Inserted immediately after hal.py: the inbox already
+# exists there, and registration must happen before role_main's permanent loop.
+# ----------------------------------------------------------------------------
+
+def on_received_number(receivedNumber: number):
+    global radio_inbox_n
+    if radio_inbox_n < RADIO_INBOX_MAX:
+        radio_inbox[radio_inbox_n] = receivedNumber
+        radio_inbox_n = radio_inbox_n + 1
+
+radio.on_received_number(on_received_number)
+
+
 # --------------------------------------------------------------------------
 # ---- drive.py
 # --------------------------------------------------------------------------
@@ -2691,6 +2706,7 @@ def drain_radio():
         if m == -1:
             return
         t = msg_type(m)
+        hal_log("robber " + str(MY_ID) + " rx type=" + str(t) + " id=" + str(msg_id(m)) + " raw=" + str(m))
         if t == TYPE_STATE:
             rid = msg_id(m)
             if rid != MY_ID and rid < N_ROBOTS:
@@ -2706,6 +2722,7 @@ def drain_radio():
             # running robber in the road until the next PURSUIT re-broadcast.
             if msg_a(m) > phase:
                 phase = msg_a(m)
+                hal_log("robber " + str(MY_ID) + " phase=" + str(phase))
         elif t == TYPE_CAPTURED:
             rid = msg_a(m)
             if rid < N_ROBOTS:
@@ -2939,19 +2956,3 @@ while True:
 
     follow_line(line_vals, speed_pct)
     hal_set_rgb(255, 0, 255)
-
-
-
-# ----------------------------------------------------------------------------
-# Radio receive handler. Registered last, once, at the very bottom -- MakeCode
-# runs module-level code top to bottom and the handler must not fire before the
-# inbox it writes into exists.
-# ----------------------------------------------------------------------------
-
-def on_received_number(receivedNumber: number):
-    global radio_inbox_n
-    if radio_inbox_n < RADIO_INBOX_MAX:
-        radio_inbox[radio_inbox_n] = receivedNumber
-        radio_inbox_n = radio_inbox_n + 1
-
-radio.on_received_number(on_received_number)

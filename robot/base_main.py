@@ -116,7 +116,9 @@ def broadcast_phase():
     now = hal_millis()
     if now - last_phase_ms >= 1000:
         last_phase_ms = now
-        hal_radio_send(pack_phase(phase))
+        packet = pack_phase(phase)
+        hal_radio_send(packet)
+        hal_log("base tx phase=" + str(phase) + " raw=" + str(packet))
 
 
 def check_captures():
