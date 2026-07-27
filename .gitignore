@@ -1,0 +1,17 @@
+# Python artefacts
+__pycache__/
+*.pyc
+venv/
+
+# Local Claude Code settings (machine-specific, may contain local permission grants)
+.claude/settings.local.json
+
+# Training outputs -- regenerable from sim/train.py + sim/export_policy.py, don't commit
+sim/*.npy
+sim/*.csv
+sim/runs/*.npy
+sim/runs/*.csv
+plots/*.png
+
+# docs/test_vectors.md is the sim<->robot contract, NOT a regenerable artefact -- keep it
+# tracked. (No ignore rule needed for it; this comment exists so nobody adds one by mistake.)

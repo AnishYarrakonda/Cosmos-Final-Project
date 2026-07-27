@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3 sim/config.py)",
+      "Bash(python3 sim/mat.py)",
+      "Bash(python3 -m sim.mat)",
+      "Bash(python3 sim/dynamics.py)",
+      "Bash(python3 -m sim.dynamics)",
+      "Bash(python3 sim/test_dynamics.py)",
+      "Bash(python3 -m sim.test_dynamics)",
+      "Bash(python3 sim/train.py)",
+      "Bash(python3 -m sim.train)",
+      "Bash(python3 sim/export_policy.py)",
+      "Bash(python3 -m sim.export_policy)"
+    ]
+  }
+}

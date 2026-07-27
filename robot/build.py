@@ -1,0 +1,236 @@
+"""Concatenate the robot sources into three pasteable MakeCode programs.
+
+MakeCode has no module system: whatever you paste into the Python view is the
+whole program. So the project is written as small files for the sake of the
+people reading it, and this script glues them into the three artifacts that
+actually get flashed.
+
+    python3 robot/build.py            # write robot/build/{cop,robber,base}.py
+    python3 robot/build.py --check    # exit 1 if they are stale or non-compliant
+
+Every output is checked against the MakeCode dialect before it is written. The
+check is not decorative: `import`, f-strings, comprehensions, dicts and tuples
+all parse fine in CPython and all fail on the micro:bit, so a file that passes
+the simulator can still be unflashable. Better to find that here than in the
+editor the night before.
+"""
+
+import ast
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "build")
+
+#: Concatenation order matters: names must be defined before the module-level
+#: code that uses them runs. rules.py first (it defines every constant), then
+#: the protocol, then hardware, then driving, then the program itself.
+PROGRAMS = {
+    "cop": ["rules.py", "proto.py", "hal.py", "drive.py", "cop_main.py"],
+    "robber": ["rules.py", "proto.py", "hal.py", "drive.py", "robber_main.py"],
+    "base": ["rules.py", "proto.py", "hal.py", "base_main.py"],
+}
+
+RADIO_HANDLER = '''
+
+# ----------------------------------------------------------------------------
+# Radio receive handler. Registered last, once, at the very bottom -- MakeCode
+# runs module-level code top to bottom and the handler must not fire before the
+# inbox it writes into exists.
+# ----------------------------------------------------------------------------
+
+def on_received_number(receivedNumber):
+    global radio_inbox_n
+    if radio_inbox_n < RADIO_INBOX_MAX:
+        radio_inbox[radio_inbox_n] = receivedNumber
+        radio_inbox_n = radio_inbox_n + 1
+
+radio.on_received_number(on_received_number)
+'''
+
+HEADER = '''# ============================================================================
+# %s.py -- GENERATED. Do not edit; edit the sources and re-run robot/build.py.
+#
+# Built from: %s
+#
+# Paste this entire file into the MakeCode Python view. Add both extensions BY
+# URL first (searching for "Maqueen Plus V3" finds nothing -- DFRobot folded V3
+# support into the library still called V2):
+#     https://github.com/DFRobot/pxt-DFRobot_MaqueenPlus_v20
+#     https://github.com/DFRobot/pxt-DFRobot_HuskyLens
+# ============================================================================
+
+'''
+
+
+# --------------------------------------------------------------------------
+# DIALECT GATE
+# --------------------------------------------------------------------------
+
+class DialectChecker(ast.NodeVisitor):
+    """Flags every construct MakeCode's Python subset does not accept.
+
+    Deliberately strict. A false positive costs a rewrite; a false negative
+    costs an evening in the editor chasing an error message that points at the
+    wrong line.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.problems = []
+
+    def flag(self, node, what):
+        self.problems.append((getattr(node, "lineno", 0), what))
+
+    def visit_Import(self, node):
+        self.flag(node, "import")
+
+    def visit_ImportFrom(self, node):
+        self.flag(node, "from-import")
+
+    def visit_ClassDef(self, node):
+        self.flag(node, "class definition")
+
+    def visit_Dict(self, node):
+        self.flag(node, "dict literal")
+        self.generic_visit(node)
+
+    def visit_Set(self, node):
+        self.flag(node, "set literal")
+        self.generic_visit(node)
+
+    def visit_Tuple(self, node):
+        # Tuple in a subscript is fine (never used here); a tuple VALUE is not.
+        if isinstance(node.ctx, ast.Load):
+            self.flag(node, "tuple literal")
+        self.generic_visit(node)
+
+    def visit_JoinedStr(self, node):
+        self.flag(node, "f-string")
+
+    def visit_ListComp(self, node):
+        self.flag(node, "list comprehension")
+
+    def visit_DictComp(self, node):
+        self.flag(node, "dict comprehension")
+
+    def visit_SetComp(self, node):
+        self.flag(node, "set comprehension")
+
+    def visit_GeneratorExp(self, node):
+        self.flag(node, "generator expression")
+
+    def visit_Lambda(self, node):
+        self.flag(node, "lambda")
+
+    def visit_Try(self, node):
+        self.flag(node, "try/except")
+
+    def visit_With(self, node):
+        self.flag(node, "with statement")
+
+    def visit_Assert(self, node):
+        self.flag(node, "assert")
+
+    def visit_Yield(self, node):
+        self.flag(node, "yield")
+
+    def visit_Starred(self, node):
+        self.flag(node, "star-args")
+
+    def visit_FunctionDef(self, node):
+        a = node.args
+        if a.defaults or a.kw_defaults:
+            self.flag(node, "default argument in %s()" % node.name)
+        if a.vararg or a.kwarg:
+            self.flag(node, "*args/**kwargs in %s()" % node.name)
+        self.generic_visit(node)
+
+    def visit_Call(self, node):
+        banned = ("enumerate", "zip", "map", "filter", "sorted", "sum",
+                  "any", "all", "reversed", "isinstance", "float", "print")
+        if isinstance(node.func, ast.Name) and node.func.id in banned:
+            self.flag(node, "%s()" % node.func.id)
+        if isinstance(node.func, ast.Name) and node.func.id == "range":
+            if len(node.args) > 2:
+                self.flag(node, "range() with a step")
+        self.generic_visit(node)
+
+
+def check_dialect(path, source):
+    tree = ast.parse(source, filename=path)
+    c = DialectChecker(path)
+    c.visit(tree)
+    return c.problems
+
+
+# --------------------------------------------------------------------------
+# BUILD
+# --------------------------------------------------------------------------
+
+def build_one(name, parts):
+    chunks = [HEADER % (name, ", ".join(parts))]
+    for part in parts:
+        with open(os.path.join(HERE, part)) as fh:
+            body = fh.read()
+        chunks.append("\n# " + "-" * 74)
+        chunks.append("# ---- %s" % part)
+        chunks.append("# " + "-" * 74 + "\n")
+        chunks.append(body)
+    chunks.append(RADIO_HANDLER)
+    return "\n".join(chunks)
+
+
+def main():
+    check_only = "--check" in sys.argv
+    if not os.path.isdir(OUT):
+        os.makedirs(OUT)
+
+    failures = []
+    stale = []
+
+    # Check the SOURCES individually first, so a violation is reported against
+    # the file you would actually edit rather than a line number in the blob.
+    for part in sorted(set(p for parts in PROGRAMS.values() for p in parts)):
+        path = os.path.join(HERE, part)
+        with open(path) as fh:
+            src = fh.read()
+        problems = check_dialect(path, src)
+        status = "ok" if not problems else "%d VIOLATIONS" % len(problems)
+        print("  %-16s %s" % (part, status))
+        for lineno, what in problems[:6]:
+            print("      %s:%d  %s" % (part, lineno, what))
+            failures.append((part, lineno, what))
+
+    print()
+    for name in sorted(PROGRAMS):
+        text = build_one(name, PROGRAMS[name])
+        dest = os.path.join(OUT, name + ".py")
+        existing = None
+        if os.path.exists(dest):
+            with open(dest) as fh:
+                existing = fh.read()
+        if existing == text:
+            print("  build/%-12s up to date  (%d lines)" % (name + ".py", text.count("\n")))
+            continue
+        if check_only:
+            print("  build/%-12s STALE" % (name + ".py"))
+            stale.append(name)
+            continue
+        with open(dest, "w") as fh:
+            fh.write(text)
+        print("  build/%-12s written     (%d lines)" % (name + ".py", text.count("\n")))
+
+    print()
+    if failures:
+        print("RESULT: FAIL -- %d dialect violations" % len(failures))
+        return 1
+    if stale:
+        print("RESULT: FAIL -- %d stale artifacts; run python3 robot/build.py" % len(stale))
+        return 1
+    print("RESULT: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

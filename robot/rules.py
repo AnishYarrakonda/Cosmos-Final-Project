@@ -1,0 +1,1760 @@
+# ============================================================================
+# robot/rules.py -- THE decision logic for Pursuit City. There is no other.
+#
+# This file is written in the restricted MakeCode Python dialect so it can be
+# pasted onto a micro:bit, and that dialect is also valid CPython, so the
+# simulator imports this exact file and measures it. There is no translation
+# step between "what we tested" and "what we flashed", which means the sim
+# cannot be right about a policy the robot does not actually run.
+#
+# Dialect rules obeyed throughout, no exceptions:
+#   no import        no class          no dict         no tuple
+#   no f-string      no comprehension  no generator    no default arguments
+#   no *args         no try/except     no enumerate    no zip
+#   no float("inf")  -- BIG below is the sentinel
+#
+# WORLD MODEL CONVENTION
+# ----------------------
+# Every decision function takes the same three parallel lists, indexed by robot
+# id (0=cop1, 1=cop2, 2=robber1, 3=robber2):
+#
+#   w_de[i]    directed edge that robot i is on          0..15
+#   w_frac[i]  how far along that edge, 0.0 at the tail  0.0..1.0
+#   w_ok[i]    1 if robot i is BOTH still in play AND heard from recently
+#   w_dead[i]  1 if robot i is a CAPTURED robber lying in the road
+#
+# w_ok is the only thing standing between a chase and a ghost hunt: a unit that
+# browns out or drives out of radio range stops being a valid target within
+# STALE_MS rather than leaving a phantom at its last known position forever.
+#
+# w_dead exists because w_ok cannot answer "is there a wreck in that road". It
+# folds together "in play" and "heard from recently", so a captured robber reads
+# as 0 -- indistinguishable from a robot that has browned out -- and every
+# decision function was blind to it. The cops did not route around corpses
+# because they could not see them. A corpse never moves, so its position stays
+# good forever and no staleness applies to it.
+# ============================================================================
+
+# === BEGIN GENERATED TABLES -- do not edit, run sim/gen_rules.py ===
+#
+# Generated from mat_config.json
+# Topology: 5 nodes, 8 edges, 16 directed edges.
+
+N_NODES = 5
+N_EDGES = 8
+N_DIRECTED = 16
+
+# Turn codes. A turn is what you do AT THE FAR END of the edge you are on.
+TURN_LEFT = 0
+TURN_STRAIGHT = 1
+TURN_RIGHT = 2
+TURN_UTURN = 3
+N_TURNS = 4
+
+# Speed indices into SPEEDS / SPEED_PCT below.
+SPD_STOP = 0
+SPD_SLOW = 1
+SPD_CRUISE = 2
+SPD_FAST = 3
+
+# Phase codes, broadcast by the base station. Robots never decide these.
+# MONOTONE ON PURPOSE: the radio is unacknowledged and unordered, so a robot
+# rejects any phase lower than the one it already holds. Without that, one
+# late-delivered PATROL packet drops a cop out of the chase.
+# PATROL ends only when a person presses the button on the base; PURSUIT arms
+# the robbers, who pick their own moment (robber_breakout). HALT is not a
+# phase -- a monotone phase could never resume -- it travels as its own
+# message type and sets a flag beside the phase.
+PHASE_SETUP = 0
+PHASE_PATROL = 1
+PHASE_PURSUIT = 2
+PHASE_DONE = 3
+
+# Role ids. Cops are 0 and 1, robbers 2 and 3, base 4.
+ID_COP_1 = 0
+ID_COP_2 = 1
+ID_ROB_1 = 2
+ID_ROB_2 = 3
+ID_BASE = 4
+N_ROBOTS = 4
+
+# Edge lengths in inches, indexed by EDGE id (not directed edge).
+EDGE_LEN = [
+    28.8250, 28.8250, 28.8250, 28.8250, 12.0000, 12.0000, 18.5500, 18.5500,
+]
+
+# DE_LEN[de] -- same lengths keyed by directed edge, so no shifting at runtime.
+DE_LEN = [
+    28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250,
+    12.0000, 12.0000, 12.0000, 12.0000, 18.5500, 18.5500, 18.5500, 18.5500,
+]
+
+# TRANSITION_FLAT[de * 4 + turn] -> resulting directed edge, or -1 if no road.
+TRANSITION_FLAT = [
+    -1, 2, 12, 1, 8, 7, -1, 0,
+    -1, 4, 11, 3, 12, 1, -1, 2,
+    -1, 6, 15, 5, 11, 3, -1, 4,
+    -1, 0, 8, 7, 15, 5, -1, 6,
+    13, 10, 14, 9, 7, -1, 0, 8,
+    3, -1, 4, 11, 14, 9, 13, 10,
+    10, 14, 9, 13, 1, -1, 2, 12,
+    5, -1, 6, 15, 9, 13, 10, 14,
+]
+
+# DE_TAIL[de] / DE_HEAD[de] -- the node you leave and the node you arrive at.
+DE_TAIL = [
+    0, 1, 1, 2, 2, 3, 3, 0, 0, 4, 4, 2, 1, 4, 4, 3,
+]
+DE_HEAD = [
+    1, 0, 2, 1, 3, 2, 0, 3, 4, 0, 2, 4, 4, 1, 3, 4,
+]
+
+# DE_DIR[de] -- 0 if this directed edge runs u->v, 1 if v->u. Needed to compare
+# two positions on the SAME physical road in one common frame.
+DE_DIR = [
+    0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1,
+]
+DE_EDGE = [
+    0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7,
+]
+DE_REVERSE = [
+    1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14,
+]
+
+# NODE_DIST_FLAT[a * N_NODES + b] -- all-pairs shortest node-to-node distance,
+# inches, from Floyd-Warshall over the 5 nodes. This is what makes a geodesic
+# distance computable on a micro:bit with no graph search at runtime.
+NODE_DIST_FLAT = [
+    0.0000, 28.8250, 24.0000, 28.8250, 12.0000, 28.8250, 0.0000, 28.8250,
+    37.1000, 18.5500, 24.0000, 28.8250, 0.0000, 28.8250, 12.0000, 28.8250,
+    37.1000, 28.8250, 0.0000, 18.5500, 12.0000, 18.5500, 12.0000, 18.5500,
+    0.0000,
+]
+
+# NODE_HUB -- the centre junction, where the four-way stop is. Looked up by name
+# rather than written as a literal, so it survives a re-lettered mat.
+NODE_HUB = 4
+
+# PATROL_NEXT[de] -- the turn that keeps you on the outer loop, going the way you
+# already are. Derived from the topology rather than written out as a letter
+# sequence, so it stays correct if the mat is ever re-measured.
+PATROL_TURN = [
+    1, 1, 1, 1, 1, 1, 1, 1, 0, 2, 2, 0, 0, 2, 2, 0,
+]
+
+# ---- tuning, all mirrored from config/mat_config.json ----
+
+# Commandable speeds in inches/second, indexed by SPD_*.
+SPEEDS = [
+    0.0000, 3.9000, 7.1000, 9.8000,
+]
+# Motor percentages that produce those speeds. UNCALIBRATED -- measure and set.
+SPEED_PCT = [0, 30, 55, 90]
+
+CAPTURE_RADIUS_IN = 18.0000
+# A captured robber CLOSES its road. This is the berth given to the wreck.
+CORPSE_CLEAR_IN = 6.5000
+# Body clearance, mirrored here so corpse_bars can ask whether a wreck is
+# actually IN a junction rather than merely somewhere down one of its roads.
+COLLISION_DIST_IN = 7.0822
+CAPTURE_HOLD_MS = 500
+COPS_REQUIRED_FOR_CAPTURE = 2
+
+# The patrol plan: full outer laps (one lap = this many rim junctions, derived
+# from the topology) alternating with circuits through the hub. Cop 2's FIRST
+# circuit comes after the offset instead of a full lap, staggering the pair so
+# the four-way stop actually gets two vehicles at it.
+PATROL_LAP_JUNCTIONS = 4
+PATROL_OFFSET_JUNCTIONS = 4
+
+# Stop signs. The ONLY thing the HuskyLens is used for. SIGN_AT_NODE[node] = 1
+# when a physical sign stands at that junction -- hand-placed scenery, edit
+# config -> stop_sign -> SIGN_NODES to match the mat, then re-run gen_rules.
+SIGN_AT_NODE = [1, 1, 1, 1, 1]
+STOP_LINE_IN = 8.0000
+STOP_SLOW_IN = 9.8400
+SIGN_VIS_IN = 14.0000
+STOP_HOLD_MS = 1000
+STOP_CLEAR_IN = 8.0000
+# Right-of-way: first to stop goes first, compared as wait tokens in the
+# position broadcasts. Relative durations, so no shared clock is needed.
+WAIT_TOK_MS = 200
+
+# Patrol gap keeping, radio positions only. Follower stops, head-on slows.
+GAP_SLOW_IN = 18.0000
+GAP_HOLD_IN = 10.0000
+
+# The robbers' breakout gate: armed by the pursuit broadcast, they leave when
+# the bank exit has been clear this long, or when patience runs out. The gate
+# is usable road -- do not re-tune it below the high teens; see the config.
+BREAKOUT_CLEAR_IN = 30.0000
+BREAKOUT_STREAK = 3
+BREAKOUT_PATIENCE_MS = 20000
+
+BANK_DE = 2
+BANK_FRAC = 0.7000
+COP_1_START_DE = 0
+COP_2_START_DE = 4
+
+# ROB_1 works the middle, ROB_2 works the rim. A tie-break, not a route.
+ROBBER_ROUTE_BIAS_IN = 40.0000
+# A robber refuses a turn that puts a cop within this many inches down the road.
+ROBBER_AVOID_IN = 22.0000
+# Inches taken off a U-turn's escape score, so a robber does not flip every junction.
+ROBBER_UTURN_PENALTY_IN = 6.0000
+# 1 = close-together robbers refuse each other's road.
+ROBBER_SCATTER_ENABLE = 1
+ROBBER_SCATTER_IN = 30.0000
+
+# Below this separation a cop eases off so it does not shunt the robber along.
+COP_EASE_IN = 14.0000
+# Beyond this, cop 2 takes an approach road that cop 1 is not using.
+PINCER_MIN_IN = 36.0000
+# Cop separation below which cop 2 refuses cop 1's road. The symmetry breaker.
+COP_BUNCH_IN = 24.0000
+# Inches up the road ahead of the robber each cop aims. Cop 1 tails, cop 2 cuts off.
+COP_1_LEAD_IN = 0.0000
+COP_2_LEAD_IN = 26.0000
+
+# How long it takes to CHANGE DIRECTION. A differential-drive car on a single
+# line cannot round a corner: at a crossing it halts, settles, pivots in place
+# until the sensor bar finds the road it wants, and only then drives on. drive.py
+# executes exactly these pauses and the simulator charges exactly this much time,
+# so a turn costs the same in the rehearsal as it does on the mat.
+#
+# The two pivot figures are DERIVED from one yaw rate, because 90 degrees and 180
+# degrees are the same car swinging for different lengths of time.
+PIVOT_RATE_DPS = 200.0000
+TURN_90_MS = 450
+UTURN_PIVOT_MS = 900
+JUNCTION_BRAKE_MS = 120
+BANK_EXIT_MS = 1200
+# A pivot turns the car without moving it OFF the crossing it just took, so
+# junction detection stays deaf this long afterwards. Robot-only: the
+# simulator has no sensor to re-trigger.
+JUNCTION_CLEAR_MS = 400
+BANK_EXIT_TURN_SIGN = 1
+
+# How long a blocked lane is tolerated before giving up and rerouting.
+BLOCKED_UTURN_MS = 2000
+STALE_MS = 2000
+BROADCAST_MS = 200
+RADIO_GROUP = 7
+
+# ---- micro:bit only. The simulator never reads anything below this line. ----
+MOTOR_PWM_MAX = 255
+MOTOR_PWM_MIN = 30
+NUM_LINE_SENSORS = 5
+# What the thresholded sensor reads when it is OVER THE TAPE. hal_read_line()
+# normalises to 1-means-on-the-road, so nothing above this line ever has to
+# know whether the mat is white roads on navy or a black line on white.
+LINE_TAPE_VALUE = 0
+POS_MAX_STEP_MS = 400
+KP = 18.0000
+ESTOP_DIST_CM = 4.00
+COLLISION_AVOID_CM = 6.00
+LOST_LINE_MS = 700
+PIVOT_RECOVERY_PCT = 35
+LOST_EDGE_FACTOR = 2.50
+# Sensor side of the stop sign. The geometry is up with STOP_LINE_IN.
+STOP_SIGN_HOLD_MS = 1000
+STOP_SIGN_LOCKOUT_MS = 2500
+# Camera ranging: distance in inches = SIGN_CAL_K / red block width in px.
+# UNCALIBRATED until measured on the real sign; unused until the block-width
+# API spelling is captured from the real editor.
+SIGN_CAL_K = 320.0000
+SIGN_MIN_WIDTH_PX = 5
+RED_LEARNED_ID = 1
+HUSKYLENS_MAX_ID = 8
+REROUTE_HOLD_MS = 6000
+BLOCKED_SPEED_IN_S = 1.00
+# === END GENERATED TABLES ===
+
+# Sentinel for "no distance yet" / "unreachable". MakeCode has no float("inf")
+# and comparisons against a plain large number behave identically here because
+# every real distance on this mat is under 120 inches.
+BIG = 1000000.0
+
+# Distance epsilon for argmin/argmax ties. Ties resolve to the LOWER index,
+# which is what makes cop 1 and cop 2 agree about cop 1's intent without
+# exchanging a single extra radio packet.
+EPS = 0.0001
+
+
+# ----------------------------------------------------------------------------
+# GEOMETRY
+# ----------------------------------------------------------------------------
+
+#: Junction-to-junction distances with the CLOSED roads taken out. Refreshed once
+#: per decision by set_open_roads; identical to NODE_DIST_FLAT while nothing is
+#: shut, which is every run until the first capture.
+OPEN_DIST_FLAT = [0.0] * 25
+
+
+def set_open_roads(bars):
+    """Re-solve junction-to-junction distances with the closed roads removed.
+
+    Five nodes. Floyd-Warshall over five nodes is 125 comparisons and it runs on
+    a micro:bit without noticing, which is the only reason this is affordable --
+    and it has to happen, because otherwise every distance in the project quietly
+    routes through roads that have a wrecked robot lying in them.
+
+    That was not a small effect. The cops kept steering toward a target by the
+    shortest path on paper, arriving at a junction, finding the road they wanted
+    was shut, and taking whatever was left -- which was often backwards. After
+    the first capture the second robber escaped roughly one run in six. With the
+    closures in the table the cops route around a shut road from several
+    junctions away instead of discovering it at the last moment.
+
+    geodesic() deliberately does NOT use this. That one is a physical distance
+    between two bodies and it answers the capture rule; how far apart two robots
+    are does not change because a road shut.
+    """
+    a = 0
+    while a < N_NODES:
+        b = 0
+        while b < N_NODES:
+            if a == b:
+                OPEN_DIST_FLAT[a * N_NODES + b] = 0.0
+            else:
+                OPEN_DIST_FLAT[a * N_NODES + b] = BIG
+            b = b + 1
+        a = a + 1
+    de = 0
+    while de < N_DIRECTED:
+        if bars[DE_EDGE[de]] == 0:
+            u = DE_TAIL[de]
+            v = DE_HEAD[de]
+            if DE_LEN[de] < OPEN_DIST_FLAT[u * N_NODES + v]:
+                OPEN_DIST_FLAT[u * N_NODES + v] = DE_LEN[de]
+        de = de + 1
+    k = 0
+    while k < N_NODES:
+        i = 0
+        while i < N_NODES:
+            j = 0
+            while j < N_NODES:
+                through = OPEN_DIST_FLAT[i * N_NODES + k] + OPEN_DIST_FLAT[k * N_NODES + j]
+                if through < OPEN_DIST_FLAT[i * N_NODES + j]:
+                    OPEN_DIST_FLAT[i * N_NODES + j] = through
+                j = j + 1
+            i = i + 1
+        k = k + 1
+
+
+def node_dist(a, b):
+    """Shortest distance between two junctions, inches, ALONG OPEN ROADS.
+    Table lookup only -- set_open_roads did the solve once for this decision."""
+    return OPEN_DIST_FLAT[a * N_NODES + b]
+
+
+def node_dist_physical(a, b):
+    """Shortest distance ignoring closures. Used by geodesic(), which measures
+    how far apart two bodies are and must not change because a road shut."""
+    return NODE_DIST_FLAT[a * N_NODES + b]
+
+
+def edge_coord(de, frac):
+    """Position along the PHYSICAL road, measured in that road's own canonical
+    direction. Two robots on the same road may hold opposite directed edges, so
+    their fracs are not comparable until both are expressed this way."""
+    L = DE_LEN[de]
+    along = frac * L
+    if DE_DIR[de] == 1:
+        return L - along
+    return along
+
+
+def geodesic(de_a, frac_a, de_b, frac_b):
+    """Shortest distance along the roads between two positions, inches.
+
+    Both robots sit part-way along a road, so any route has to leave via one
+    end and arrive via one end: four endpoint pairings. The fifth candidate is
+    the direct along-road distance, which only exists when both are on the same
+    physical road and is often far shorter than any route through a junction.
+    """
+    La = DE_LEN[de_a]
+    Lb = DE_LEN[de_b]
+    back_a = frac_a * La
+    fwd_a = La - back_a
+    back_b = frac_b * Lb
+    fwd_b = Lb - back_b
+
+    best = fwd_a + node_dist_physical(DE_HEAD[de_a], DE_TAIL[de_b]) + back_b
+    d = fwd_a + node_dist_physical(DE_HEAD[de_a], DE_HEAD[de_b]) + fwd_b
+    if d < best:
+        best = d
+    d = back_a + node_dist_physical(DE_TAIL[de_a], DE_TAIL[de_b]) + back_b
+    if d < best:
+        best = d
+    d = back_a + node_dist_physical(DE_TAIL[de_a], DE_HEAD[de_b]) + fwd_b
+    if d < best:
+        best = d
+
+    if DE_EDGE[de_a] == DE_EDGE[de_b]:
+        direct = edge_coord(de_a, frac_a) - edge_coord(de_b, frac_b)
+        if direct < 0.0:
+            direct = -direct
+        if direct < best:
+            best = direct
+    return best
+
+
+def dist_node_to_pos(node, t_de, t_frac):
+    """Distance from a junction to a position part-way along some road."""
+    L = DE_LEN[t_de]
+    back = t_frac * L
+    d1 = node_dist(node, DE_TAIL[t_de]) + back
+    d2 = node_dist(node, DE_HEAD[t_de]) + (L - back)
+    if d2 < d1:
+        return d2
+    return d1
+
+
+def dist_after_turn(out_de, t_de, t_frac):
+    """Distance to a target GIVEN that you commit to driving down out_de.
+
+    Scored from the FAR end of out_de, not from the junction you are standing
+    on. This is the whole reason turn selection works: the distance from a
+    junction to a target does not depend on which road you pick, so scoring
+    from the junction returns the same number for all four turns and the
+    argmin is meaningless. Committing to the road is the actual decision.
+    """
+    if DE_EDGE[out_de] == DE_EDGE[t_de]:
+        # Target is on the road we are about to enter. How far down it we have
+        # to drive is its coordinate in OUR direction of travel.
+        c = edge_coord(t_de, t_frac)
+        if DE_DIR[out_de] == 1:
+            return DE_LEN[out_de] - c
+        return c
+    return DE_LEN[out_de] + dist_node_to_pos(DE_HEAD[out_de], t_de, t_frac)
+
+
+def dist_ahead(de, frac, t_de, t_frac):
+    """Distance to a target given that I commit to driving FORWARD from where I
+    am now -- part-way along a road, not standing on a junction.
+
+    dist_after_turn answers the same question for a robot sitting AT a junction,
+    where "the tail of the road" and "where I am" are the same point. Part-way
+    along a road they are not, and using it there measures from a node the robot
+    has already passed.
+
+    That was not academic. A robber leaving the bank is 8 in from one junction
+    and 20 in from the other; scored from the nodes, both directions looked
+    equally safe with a patrol car 29 in beyond the near one. It drove straight
+    into it and was arrested 2.4 s after its wheels touched the line, every run.
+    """
+    L = DE_LEN[de]
+    if DE_EDGE[t_de] == DE_EDGE[de]:
+        # Same physical road. Is the target in front of me, in MY direction?
+        gap = edge_coord(t_de, t_frac) - edge_coord(de, frac)
+        if DE_DIR[de] == 1:
+            gap = -gap
+        if gap >= 0.0:
+            return gap
+        # BEHIND ME, and therefore not ahead of me at any distance. Falling
+        # through to the general formula below gets this catastrophically wrong:
+        # dist_node_to_pos takes the SHORTEST route from my head node, and the
+        # shortest route to something on my own road is straight back down my own
+        # road. A cop at a junction with a wreck five inches behind it was told
+        # the wreck was five inches AHEAD, so it stopped, turned round, was told
+        # the same thing about the other direction, and turned round again --
+        # measured, once every two seconds for 140 s without ever leaving the
+        # junction.
+        #
+        # To actually reach it going forward I would have to leave this road and
+        # come back onto it, which is a different question from the one being
+        # asked. BIG is the honest answer to "what is in front of me": nothing.
+        return BIG
+    return (1.0 - frac) * L + dist_node_to_pos(DE_HEAD[de], t_de, t_frac)
+
+
+def usable_road(de, frac, t_de, t_frac):
+    """How much road I ACTUALLY get in this direction before I meet that robot.
+
+    Not the same as the distance to it, and the difference is the whole point.
+    Both teams move at the same speed, so:
+
+      * a car coming the other way down this road closes the gap from both ends.
+        We meet in the MIDDLE. Half the distance is all I ever get.
+      * a car ahead of me going the same way is not a barrier at all -- it stays
+        exactly where it is relative to me -- so the raw distance stands, and
+        that is already conservative.
+
+    Which of the two it is comes from the car's own direction of travel: measure
+    the road from IT to ME, its way round. If that is no longer than the road
+    from me to it, it is pointed at me.
+
+    Scored on distance alone, a patrol car 25 in up the road read as comfortably
+    clear against a 24 in threshold -- and was 1.3 s away at a 19.6 in/s closing
+    speed. The robber drove into it. Halving turns "25 inches" into "12 inches of
+    road and then a police car", which is what it actually is.
+    """
+    mine = dist_ahead(de, frac, t_de, t_frac)
+    if mine >= BIG:
+        return BIG
+    if DE_EDGE[t_de] != DE_EDGE[de]:
+        # Not on my road. It is converging on a junction I am also heading for,
+        # and whoever reaches that junction first owns it -- which is a race, not
+        # a head-on, and I get another decision when I arrive. Halving here as
+        # well was too pessimistic to be useful: it declared the whole hub-ward
+        # half of the mat closed whenever a cop was anywhere on the far side of
+        # the junction, and the robbers never once used the spokes.
+        return mine
+    if dist_ahead(t_de, t_frac, de, frac) <= mine + EPS:
+        return 0.5 * mine
+    return mine
+
+
+def nearest_cop_ahead(de, frac, w_de, w_frac, w_ok):
+    """Usable road in this direction before the closest cop stops it being road.
+    BIG when no cop is audible, which reads as 'that way is completely clear'."""
+    best = BIG
+    c = ID_COP_1
+    while c <= ID_COP_2:
+        if w_ok[c] == 1:
+            d = usable_road(de, frac, w_de[c], w_frac[c])
+            if d < best:
+                best = d
+        c = c + 1
+    return best
+
+
+def turn_is_legal(de, turn):
+    return TRANSITION_FLAT[de * N_TURNS + turn] != -1
+
+
+def turn_result(de, turn):
+    """Directed edge entered by taking `turn` at the far end of `de`, or -1."""
+    return TRANSITION_FLAT[de * N_TURNS + turn]
+
+
+def first_legal_turn(de):
+    """Last-resort fallback. Every junction on this mat has at least one exit,
+    so this only ever returns -1 if the topology tables are corrupt."""
+    t = 0
+    while t < N_TURNS:
+        if TRANSITION_FLAT[de * N_TURNS + t] != -1:
+            return t
+        t = t + 1
+    return -1
+
+
+# ----------------------------------------------------------------------------
+# INTERCEPTION
+# ----------------------------------------------------------------------------
+#
+# Both teams move at the same speed. That single fact means a cop that always
+# drives at where the robber IS can never catch one running laps: the gap simply
+# freezes. Measured, before this existed -- a failing run settled at cop 1 26.0
+# inches behind and cop 2 8.4 inches behind and stayed there, unchanged, for two
+# solid minutes until the clock ran out.
+#
+# The escape is to drive at where the robber WILL BE. Aiming far enough ahead
+# flips the shortest route onto the other side of the loop, so the cop meets the
+# robber head-on instead of tailing it forever. That is the "cut it off" half of
+# the pincer, and it is not a stylistic choice -- it is the only thing that
+# closes an equal-speed chase on a cyclic map.
+
+#: project_ahead writes its answer here. MakeCode has no tuple unpacking, so a
+#: pair of module globals is the dialect-safe way to return two values.
+PROJ_DE = 0
+PROJ_FRAC = 0.0
+
+
+def project_ahead(de, frac, ahead_in):
+    """Where a robot ends up if it drives `ahead_in` inches without leaving the
+    road it is on, taking the loop continuation at each junction.
+
+    An assumption, and a deliberately simple one: the robber is presumed to keep
+    going rather than to double back. It is right most of the time while a
+    robber is running the loop, and being wrong only costs the interceptor a
+    junction -- it re-plans at the next one anyway.
+    """
+    global PROJ_DE, PROJ_FRAC
+    cur = de
+    along = frac * DE_LEN[cur]
+    left = ahead_in
+    guard = 0
+    while guard < 8:
+        remain = DE_LEN[cur] - along
+        if left <= remain:
+            along = along + left
+            left = 0.0
+            guard = 8
+        else:
+            left = left - remain
+            nxt = turn_result(cur, PATROL_TURN[cur])
+            if nxt == -1:
+                nxt = turn_result(cur, first_legal_turn(cur))
+            if nxt == -1:
+                guard = 8
+            else:
+                cur = nxt
+                along = 0.0
+                guard = guard + 1
+    L = DE_LEN[cur]
+    f = 0.0
+    if L > 0.0:
+        f = along / L
+    if f > 1.0:
+        f = 1.0
+    if f < 0.0:
+        f = 0.0
+    PROJ_DE = cur
+    PROJ_FRAC = f
+
+
+
+#: Nothing is shut at boot. Filled properly by set_open_roads once a decision.
+#: The literal rather than new_bars(), which is defined further down the file.
+set_open_roads([0, 0, 0, 0, 0, 0, 0, 0])
+
+# ----------------------------------------------------------------------------
+# TARGET SELECTION
+# ----------------------------------------------------------------------------
+
+def choose_target(w_de, w_frac, w_ok):
+    """Which robber BOTH cops go after. Returns a robot id, or -1 if none left.
+
+    Scored by the sum of both cops' distances, so the answer is the robber the
+    pair can converge on soonest rather than whichever one happens to be
+    nearest to each cop individually. That distinction matters: if each cop
+    picked its own nearest robber they would split up, and a capture needs two
+    cops on ONE robber, so the demo would never end.
+
+    Both cops run this identically over the same broadcast world model and get
+    the same answer, so no negotiation protocol is required.
+    """
+    best = -1
+    best_score = BIG
+    r = ID_ROB_1
+    while r <= ID_ROB_2:
+        if w_ok[r] == 1:
+            score = 0.0
+            c = ID_COP_1
+            while c <= ID_COP_2:
+                if w_ok[c] == 1:
+                    score = score + geodesic(w_de[c], w_frac[c], w_de[r], w_frac[r])
+                c = c + 1
+            if score < best_score - EPS:
+                best_score = score
+                best = r
+        r = r + 1
+    return best
+
+
+# ----------------------------------------------------------------------------
+# COP
+# ----------------------------------------------------------------------------
+
+def new_bars():
+    """A fresh "which roads are shut" list, one flag per physical edge.
+
+    A LIST and not a bitmask, deliberately. The bitmask version tested membership
+    with (mask / bit) % 2 == 1, which is correct only under INTEGER division --
+    and the dialect this file is written in has to be valid CPython too, where /
+    is float division. 38 / 4 is 9.5, 9.5 % 2 is 1.5, and the test says road 2 is
+    open when it is shut. It failed silently and only for masks with a lower bit
+    already set, so a single closed road worked and two did not.
+
+    Eight roads. A list of eight flags has no arithmetic in it at all and means
+    the same thing in both dialects, which is worth more here than compactness.
+    """
+    return [0, 0, 0, 0, 0, 0, 0, 0]
+
+
+def bars_copy(bars):
+    out = new_bars()
+    e = 0
+    while e < N_EDGES:
+        out[e] = bars[e]
+        e = e + 1
+    return out
+
+
+def bars_add(bars, edge):
+    """A COPY with `edge` shut. Copied rather than mutated: callers hold on to
+    the hard closures and add their own temporary bars to them, and a shared list
+    quietly mutated in place would make one robot's reroute bar everybody's."""
+    if edge == -1:
+        return bars
+    out = bars_copy(bars)
+    out[edge] = 1
+    return out
+
+
+def bars_or(a, b):
+    out = bars_copy(a)
+    e = 0
+    while e < N_EDGES:
+        if b[e] == 1:
+            out[e] = 1
+        e = e + 1
+    return out
+
+
+def turn_is_barred(out_de, bars):
+    """1 if entering out_de is off limits. Physical, not directed: a road you
+    cannot get down is equally impassable in either direction."""
+    return bars[DE_EDGE[out_de]]
+
+
+def node_bars(node):
+    """Every physical road that meets this junction, shut."""
+    bars = new_bars()
+    de = 0
+    while de < N_DIRECTED:
+        if DE_TAIL[de] == node:
+            bars[DE_EDGE[de]] = 1
+        de = de + 1
+    return bars
+
+
+def corpse_bars(w_de, w_frac, w_dead):
+    """The roads a captured robber has CLOSED. For everybody, permanently.
+
+    A caught robber stops where it is and stays there. It is not an obstacle to
+    be squeezed past -- a line-follow course is one lane wide, there is no past
+    -- it is a road closure, and it closes the road for the cops and for the
+    surviving robber alike.
+
+    AND IF IT IS LYING NEAR A JUNCTION IT CLOSES THE JUNCTION, every road that
+    meets there. That is the geometry, not a flourish: a wreck 5 in from a
+    junction is inside the clearance of every road that meets it, so a car coming
+    down any of them has to stop short whatever it intended to do next. Closing
+    only the road the body is technically on left cars driving hopefully up to
+    the crossing and halting there for the rest of the demo, because their route
+    was legal and the last few inches of it were not.
+
+    A blocked junction is a legitimate thing for the demo to have to cope with
+    rather than something to design away. Losing one junction never disconnects
+    this mat -- the rim is a cycle and the hub is a second route -- and a robot
+    caught inside a closed zone is not trapped either: see escape_turn.
+    """
+    bars = new_bars()
+    i = ID_ROB_1
+    while i <= ID_ROB_2:
+        if w_dead[i] == 1:
+            de = w_de[i]
+            bars[DE_EDGE[de]] = 1
+            # A junction with the wreck inside CORPSE_CLEAR_IN of it is closed
+            # outright. The SAME radius the stopping rule uses, on purpose: a
+            # robot on this road halts CORPSE_CLEAR_IN short of the body, and a
+            # robot on any other road never enters the crossing at all, so
+            # between them nothing ever gets nearer than that to it -- one number,
+            # two mechanisms, no gap between them for something to squeeze
+            # through. At 9 in this was too much: a spoke is only 12 in long, so
+            # a robber caught anywhere on one shut both of its junctions and
+            # every road that met them, and both-caught fell from 96% to 74%. A
+            # wreck is a road closure, not a quarantine of the neighbourhood.
+            L = DE_LEN[de]
+            if w_frac[i] * L <= CORPSE_CLEAR_IN:
+                bars = bars_or(bars, node_bars(DE_TAIL[de]))
+            if (1.0 - w_frac[i]) * L <= CORPSE_CLEAR_IN:
+                bars = bars_or(bars, node_bars(DE_HEAD[de]))
+        i = i + 1
+    return bars
+
+
+def block_bars(w_de, w_frac, w_dead, avoid_edge):
+    """Every road this robot may not enter: the ones a corpse has closed, plus
+    the one it recently gave up trying to get down.
+
+    Built once per decision by the caller and handed to every routing function,
+    so a road closure cannot be honoured in one place and forgotten in another.
+    The corpse half is HARD and is re-derived rather than dropped in the fallback
+    paths; the reroute bar is only a preference and may be given up when there is
+    no other way through.
+    """
+    return bars_add(corpse_bars(w_de, w_frac, w_dead), avoid_edge)
+
+
+def corpse_gap_ahead(de, frac, w_de, w_frac, w_dead):
+    """Inches of road between me and the nearest corpse in FRONT of me on this
+    road, or BIG if there is none.
+
+    For stopping short, not for routing -- routing is corpse_bars's job, and no
+    robot ever chooses to enter a closed road. This is for the one that was
+    already on the road when the capture happened, and it is the difference
+    between halting a clear body-length short of the wreck and parking against
+    it.
+    """
+    best = BIG
+    i = ID_ROB_1
+    while i <= ID_ROB_2:
+        if w_dead[i] == 1:
+            # THIS ROAD ONLY. A wreck on a road I am not on is not something I
+            # have to stop for -- I am never going to enter that road, because
+            # corpse_bars has closed it, and if the wreck is actually in the
+            # crossing then corpse_bars has closed the crossing too. Between them
+            # those two cover it, and they cover it by ROUTING rather than by
+            # stopping cars in the middle of junctions they were entitled to
+            # cross.
+            if DE_EDGE[w_de[i]] == DE_EDGE[de]:
+                d = dist_ahead(de, frac, w_de[i], w_frac[i])
+                if d < best:
+                    best = d
+        i = i + 1
+    return best
+
+
+def best_turn_toward(my_de, t_de, t_frac, bars):
+    """Legal turn that most reduces distance to the target, skipping any turn
+    onto a barred road.
+
+    Two independent bars, because two different things want to close a road:
+    the pincer (stay off the partner's approach) and the reroute (that lane is
+    physically blocked). Collapsing them into one argument meant whichever was
+    set last silently cancelled the other.
+    """
+    best_t = -1
+    best_d = BIG
+    t = 0
+    while t < N_TURNS:
+        out = TRANSITION_FLAT[my_de * N_TURNS + t]
+        if out != -1:
+            if turn_is_barred(out, bars) == 0:
+                d = dist_after_turn(out, t_de, t_frac)
+                if d < best_d - EPS:
+                    best_d = d
+                    best_t = t
+        t = t + 1
+    return best_t
+
+
+def patrol_turn_avoiding(my_de, bars):
+    """Outer-loop continuation, unless that road is blocked -- then any other
+    legal road. A patrolling cop that keeps turning back into a stalled robot
+    never completes its lap."""
+    t = PATROL_TURN[my_de]
+    out = turn_result(my_de, t)
+    if out != -1:
+        if turn_is_barred(out, bars) == 0:
+            return t
+    alt = 0
+    while alt < N_TURNS:
+        out = TRANSITION_FLAT[my_de * N_TURNS + alt]
+        if out != -1:
+            if alt != TURN_UTURN:
+                if turn_is_barred(out, bars) == 0:
+                    return alt
+        alt = alt + 1
+    return first_legal_turn(my_de)
+
+
+def inbound_turn(my_de, bars):
+    """The turn at this junction that puts the cop on a spoke into the hub.
+
+    Found by asking which turn lands on a road whose HEAD is the hub, rather
+    than being written down as "turn right". Written down it would be wrong the
+    moment a cop is going round the loop the other way, or the mat is
+    re-measured with the hub off centre -- and the config file explicitly allows
+    an off-centre hub.
+
+    Falls back to carrying on round the loop when this junction has no spoke, or
+    the spoke is barred. The cop gets another chance at the next junction, which
+    is a better failure than stopping.
+    """
+    t = 0
+    while t < N_TURNS:
+        if t != TURN_UTURN:
+            out = TRANSITION_FLAT[my_de * N_TURNS + t]
+            if out != -1:
+                if DE_HEAD[out] == NODE_HUB:
+                    if turn_is_barred(out, bars) == 0:
+                        return t
+        t = t + 1
+    return patrol_turn_avoiding(my_de, bars)
+
+
+def edge_is_occupied(edge, me, w_de, w_ok):
+    """1 if any robot other than `me` that we can currently hear is on this road."""
+    i = 0
+    while i < N_ROBOTS:
+        if i != me:
+            if w_ok[i] == 1:
+                if DE_EDGE[w_de[i]] == edge:
+                    return 1
+        i = i + 1
+    return 0
+
+
+def hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars):
+    """Which way to leave the four-way stop at the hub: the clear exit whose far
+    junction is FURTHEST from where the other cop actually is.
+
+    Two separate things make this not "carry straight on".
+
+    The cheap one: the cops arrive down opposite spokes, so the road cop 1 would
+    leave by is the very road cop 2 is sitting on waiting its turn. Driving
+    straight through put them nose to nose on it every single time and the demo
+    stalled in the junction with neither able to move.
+
+    The expensive one: where the pair END UP decides whether a capture is
+    possible at all. Both cops leaving on the same side of the loop is the
+    equal-speed stern chase -- both behind the robber, neither able to close,
+    every distance frozen to the tenth of an inch for the rest of the episode.
+    Measured at 83% both-caught with 7.5% of runs taking nobody at all. Sending
+    them out opposite each other restores the half-lap separation the pincer
+    needs, and it is also what "cross the intersection and split up" looks like.
+
+    Scored against the partner's real POSITION, not against the junction it is
+    heading for. The two cops cross seconds apart, so by the time the second one
+    goes the first is somewhere along a road rather than at a node -- and
+    steering away from its destination sent cop 2 out on the very road cop 1 had
+    just taken, both exits scoring equal.
+    """
+    other = ID_COP_1
+    if me == ID_COP_1:
+        other = ID_COP_2
+    know_other = w_ok[other]
+
+    best_t = -1
+    best_score = -1.0
+    t = 0
+    while t < N_TURNS:
+        if t != TURN_UTURN:
+            out = TRANSITION_FLAT[my_de * N_TURNS + t]
+            if out != -1:
+                if turn_is_barred(out, bars) == 0:
+                    if edge_is_occupied(DE_EDGE[out], me, w_de, w_ok) == 0:
+                        score = 0.0
+                        if know_other == 1:
+                            score = dist_node_to_pos(DE_HEAD[out], w_de[other],
+                                                     w_frac[other])
+                        if score > best_score + EPS:
+                            best_score = score
+                            best_t = t
+        t = t + 1
+    if best_t != -1:
+        return best_t
+
+    # Every way out is occupied. Straight beats stopping in the junction; the
+    # collision layer will hold us off whatever is actually in the way.
+    if turn_is_legal(my_de, TURN_STRAIGHT) == 1:
+        return TURN_STRAIGHT
+    return first_legal_turn(my_de)
+
+
+# ----------------------------------------------------------------------------
+# PATROL PLAN
+# ----------------------------------------------------------------------------
+#
+# Patrol is indefinite -- it ends when a person presses the button on the base,
+# not when a lap counter says so -- and it has to LOOK like a patrol: outer
+# laps alternating with circuits through the central junction, entering and
+# leaving the hub by different spokes on successive circuits, so over a minute
+# the pair covers the whole city instead of wearing a groove in the rim.
+#
+# All state is per-cop, in flat lists indexed by `me`, because the simulator
+# imports this one module for every agent at once. Counters advance ONLY when
+# my_de has changed since the last call for that cop: the robot asks once per
+# junction but the simulator asks every 200 ms decision, and without the guard
+# the plan would burn a lap's worth of junctions per second of driving.
+
+PP_LAST_DE = [-1, -1]
+PP_MODE = [0, 0]
+PP_COUNT = [0, 0]
+PP_NEXT = [PATROL_LAP_JUNCTIONS, PATROL_OFFSET_JUNCTIONS]
+PP_ROT = [0, 2]
+
+#: Scratch for the hub-exit rotation. Fixed size: a junction has at most
+#: N_TURNS - 1 exits once the U-turn is excluded.
+PP_CAND = [-1, -1, -1]
+
+
+def patrol_plan_reset():
+    """Restore the patrol plan to its power-on state. A robot gets this for
+    free at boot; the simulator runs hundreds of demos through one loaded
+    module and must call it per episode, or cop 2's early first circuit -- and
+    every rotation seed -- happens exactly once per process."""
+    PP_LAST_DE[0] = -1
+    PP_LAST_DE[1] = -1
+    PP_MODE[0] = 0
+    PP_MODE[1] = 0
+    PP_COUNT[0] = 0
+    PP_COUNT[1] = 0
+    PP_NEXT[0] = PATROL_LAP_JUNCTIONS
+    PP_NEXT[1] = PATROL_OFFSET_JUNCTIONS
+    PP_ROT[0] = 0
+    PP_ROT[1] = 2
+
+
+def hub_rotation_turn(me, my_de, w_de, w_frac, w_ok, bars):
+    """The hub exit for this circuit: the PP_ROT[me]-th of the legal, open,
+    unoccupied exits, advancing the rotation so the NEXT circuit leaves by a
+    different spoke. Seeded differently per cop, so the two cops work
+    different halves of the city from the first circuit.
+
+    Falls back to hub_exit_turn -- furthest-from-partner, the chase's own exit
+    rule -- when every exit is occupied or barred, which also inherits its
+    "straight beats stopping in the junction" last resort."""
+    n = 0
+    t = 0
+    while t < N_TURNS:
+        if t != TURN_UTURN:
+            out = TRANSITION_FLAT[my_de * N_TURNS + t]
+            if out != -1:
+                if turn_is_barred(out, bars) == 0:
+                    if edge_is_occupied(DE_EDGE[out], me, w_de, w_ok) == 0:
+                        PP_CAND[n] = t
+                        n = n + 1
+        t = t + 1
+    if n == 0:
+        return hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars)
+    pick = PP_CAND[PP_ROT[me] % n]
+    PP_ROT[me] = PP_ROT[me] + 1
+    if PP_ROT[me] > 8:
+        PP_ROT[me] = 0
+    return pick
+
+
+def patrol_plan_turn(me, w_de, w_frac, w_ok, bars):
+    """Which way a patrolling cop turns: laps alternating with hub circuits.
+
+    Mode 0 (lap): follow the outer loop. Every NEW rim road entered counts one
+    junction crossed; at PP_NEXT[me] crossings, take the turn into the hub at
+    the next junction that has one, and switch to mode 1.
+
+    Mode 1 (circuit): on the spoke into the hub -- stop-sign rules apply on
+    the way, they live elsewhere -- then leave by the rotating exit, and on
+    the spoke out, rejoin the loop at the rim and start counting a fresh lap.
+
+    Cop 2's FIRST circuit comes early (PATROL_OFFSET_JUNCTIONS instead of a
+    full lap), which staggers the pair so both visit the hub within a lap of
+    each other without arriving as a convoy. After that both run full laps
+    between circuits.
+    """
+    my_de = w_de[me]
+    if my_de != PP_LAST_DE[me]:
+        PP_LAST_DE[me] = my_de
+        if PP_MODE[me] == 0:
+            if DE_HEAD[my_de] != NODE_HUB:
+                if DE_TAIL[my_de] != NODE_HUB:
+                    PP_COUNT[me] = PP_COUNT[me] + 1
+
+    if PP_MODE[me] == 1:
+        if DE_HEAD[my_de] == NODE_HUB:
+            return hub_rotation_turn(me, my_de, w_de, w_frac, w_ok, bars)
+        if DE_TAIL[my_de] == NODE_HUB:
+            PP_MODE[me] = 0
+            PP_COUNT[me] = 0
+            PP_NEXT[me] = PATROL_LAP_JUNCTIONS
+            # Rejoin the loop CLOCKWISE (direction 0), whichever spoke this is.
+            # Both cops circulating the same way round is what keeps patrol from
+            # manufacturing head-on meetings mid-arc -- rejoining "whichever way
+            # the table likes" sent one cop against the flow after a circuit and
+            # the pair crawled into each other's bumpers on the rim.
+            t = 0
+            while t < N_TURNS:
+                if t != TURN_UTURN:
+                    out = TRANSITION_FLAT[my_de * N_TURNS + t]
+                    if out != -1:
+                        if DE_HEAD[out] != NODE_HUB:
+                            if DE_TAIL[out] != NODE_HUB:
+                                if DE_DIR[out] == 0:
+                                    if turn_is_barred(out, bars) == 0:
+                                        return t
+                t = t + 1
+            return patrol_turn_avoiding(my_de, bars)
+        # On an arc in circuit mode: the hub-bound turn fell through last
+        # junction (barred spoke, most likely). Keep looking for a way in.
+        return inbound_turn(my_de, bars)
+
+    if PP_COUNT[me] >= PP_NEXT[me]:
+        t = inbound_turn(my_de, bars)
+        out = turn_result(my_de, t)
+        if out != -1:
+            if DE_HEAD[out] == NODE_HUB:
+                PP_MODE[me] = 1
+        return t
+    return patrol_turn_avoiding(my_de, bars)
+
+
+def dist_to_next_node(de, frac):
+    """Inches of road left before the junction this road is heading into."""
+    return (1.0 - frac) * DE_LEN[de]
+
+
+def at_sign_line(de, frac):
+    """1 when this robot has reached the stop line at a SIGNED junction.
+
+    Signs live at junctions, listed per node in SIGN_AT_NODE (baked from
+    config -> signs). A road heading into an unsigned junction never has a
+    line to stop at, however close the junction is.
+    """
+    if SIGN_AT_NODE[DE_HEAD[de]] == 0:
+        return 0
+    if dist_to_next_node(de, frac) > STOP_LINE_IN:
+        return 0
+    return 1
+
+
+def in_node_box(node, de, frac):
+    """1 while a robot is within STOP_CLEAR_IN of that junction, either side.
+
+    Both approaching and leaving count. A junction is one crossing point, and a
+    robot that has entered but not yet left is exactly as much in the way as
+    one that is about to enter.
+    """
+    L = DE_LEN[de]
+    if DE_HEAD[de] == node:
+        if (1.0 - frac) * L <= STOP_CLEAR_IN:
+            return 1
+        return 0
+    if DE_TAIL[de] == node:
+        if frac * L <= STOP_CLEAR_IN:
+            return 1
+    return 0
+
+
+def in_sign_zone(de, frac):
+    """1 while this robot is within STOP_CLEAR_IN of a SIGNED junction, either
+    side of it. This is the region where a stationary robot ahead is somebody
+    doing the four-way stop, not a blocked lane -- the blocked-lane U-turn is
+    suppressed here, because turning round out of a queue at a stop sign was
+    exactly the wrong reading of the situation."""
+    if SIGN_AT_NODE[DE_HEAD[de]] == 1:
+        if in_node_box(DE_HEAD[de], de, frac) == 1:
+            return 1
+    if SIGN_AT_NODE[DE_TAIL[de]] == 1:
+        if in_node_box(DE_TAIL[de], de, frac) == 1:
+            return 1
+    return 0
+
+
+def sign_speed_cap(phase, dist_in):
+    """Speed cap on the approach to a stop sign, or -1 for "no cap".
+
+    dist_in is inches of road left before the signed junction (BIG when the
+    road ahead has no sign). The band is the same shape as the corpse rule:
+    ease off while the sign is still a road away, arrive at the line slowly,
+    stop AT it -- not far before, not skidding past.
+
+    Outside PATROL there is no cap at all. During PURSUIT both teams ignore
+    the signs: the cops have their sirens on and the robbers are robbers.
+    The caller decides when the STOP is over (right_of_way_hold) and applies
+    its lockout so a sign just crossed does not re-arm while pulling away.
+    """
+    if phase != PHASE_PATROL:
+        return -1
+    if dist_in > SIGN_VIS_IN:
+        return -1
+    if dist_in > STOP_SLOW_IN:
+        return SPD_CRUISE
+    if dist_in > STOP_LINE_IN:
+        return SPD_SLOW
+    return SPD_STOP
+
+
+def wait_token(held_ms):
+    """How long I have been stopped at a sign line, in WAIT_TOK_MS units,
+    capped at the single decimal digit the radio packet has room for. Rounded
+    DOWN, so nobody over-claims their place in the queue."""
+    t = int(held_ms / WAIT_TOK_MS)
+    if t > 9:
+        t = 9
+    return t
+
+
+def right_of_way_hold(me, w_de, w_frac, w_ok, w_wait, held_ms):
+    """1 = sit still at the sign line, 0 = cross. First to stop goes first.
+
+    Rules, in order:
+
+      * everybody waits STOP_HOLD_MS at the line. That is the stop itself, and
+        it is the whole reason the sign is red and the camera is fitted.
+      * a junction with somebody physically inside it is occupied. Wait for it
+        to clear -- it is one crossing point.
+      * among robots waiting at lines into the SAME junction, the one that has
+        waited longest goes first, read off the wait token in their position
+        broadcasts. Ties break to the lower robot id.
+
+    Why this cannot deadlock: the occupied-box rule clears when the winner
+    drives through (the box is STOP_CLEAR_IN deep, not the whole road); the
+    token comparison is a strict total order once ids break ties; and a robot
+    that cannot hear its rival does not wait on it -- a silent radio must not
+    be able to park a robot at a stop sign for the rest of the demo.
+
+    Known race, accepted: tokens quantise waiting time into WAIT_TOK_MS steps
+    and travel one broadcast behind, so two robots that stopped within a step
+    of each other can briefly both believe they win. The window is one token
+    wide; the occupied-box rule catches whoever is second across it, and the
+    contact layer is the backstop under that. An acknowledged claim protocol
+    would close the window, on a radio with no acknowledgements.
+
+    Why not the right-hand rule (which a deleted sim prototype implemented):
+    it needs arrival bearings, it has no answer for two cars dead opposite
+    each other -- neither is on the other's right -- and it can starve one
+    approach behind a busy one. Waited-longest with an id tie-break is a
+    strict total order: somebody always goes, and it is the robot that has
+    genuinely been there longest, which is also what the graded traffic law
+    actually says.
+    """
+    if at_sign_line(w_de[me], w_frac[me]) == 0:
+        return 0
+    if held_ms < STOP_HOLD_MS:
+        return 1
+    node = DE_HEAD[w_de[me]]
+    my_tok = wait_token(held_ms)
+    i = 0
+    while i < N_ROBOTS:
+        if i != me:
+            if w_ok[i] == 1:
+                # Occupied junction: a rival inside the box that is NOT itself
+                # queued at a line (its wait token is zero -- it is crossing,
+                # or pulling away). A rival that IS queued also sits inside the
+                # box, because the stop line is exactly the box edge; counting
+                # it as an occupant deadlocked every four-way meet on the spot,
+                # both cops each holding for the other, forever. Queued rivals
+                # are settled by the token comparison below instead.
+                if w_wait[i] == 0:
+                    if in_node_box(node, w_de[i], w_frac[i]) == 1:
+                        return 1
+                if w_wait[i] > 0:
+                    if DE_HEAD[w_de[i]] == node:
+                        if at_sign_line(w_de[i], w_frac[i]) == 1:
+                            if w_wait[i] > my_tok:
+                                return 1
+                            if w_wait[i] == my_tok:
+                                if i < me:
+                                    return 1
+        i = i + 1
+    return 0
+
+
+def escape_turn(my_de, w_de, w_frac, w_dead):
+    """Every road out is shut. Take the one that puts the most road between me
+    and the nearest wreck.
+
+    A closed junction must not be a trap. A robot that was standing at a crossing
+    when a robber was caught beside it has every exit barred, including the one
+    it came in on -- and "refuse all of them" means it stands there for the rest
+    of the demo, which is what it did: 136 seconds, measured.
+
+    So the closure is a rule about not driving INTO a wreck, not a rule about
+    being sealed in. Ranking the exits by how much clear road each one gives
+    means the robot leaves the area by the longest way away from the body, which
+    is exactly what a driver would do, and it needs no special case for "am I
+    inside a closed zone" because when nothing is closed every exit scores BIG
+    and the first legal one wins.
+    """
+    best_t = -1
+    best = 0.0 - BIG
+    t = 0
+    while t < N_TURNS:
+        out = TRANSITION_FLAT[my_de * N_TURNS + t]
+        if out != -1:
+            g = corpse_gap_ahead(out, 0.0, w_de, w_frac, w_dead)
+            if t == TURN_UTURN:
+                g = g - ROBBER_UTURN_PENALTY_IN
+            if g > best + EPS:
+                best = g
+                best_t = t
+        t = t + 1
+    if best_t == -1:
+        return first_legal_turn(my_de)
+    return best_t
+
+
+def cop_turn(me, w_de, w_frac, w_ok, w_dead, target, phase, bars):
+    """Which way this cop turns at the junction it is arriving at.
+
+    PATROL  -- run the patrol plan: outer laps alternating with circuits
+               through the hub, spokes rotating between visits.
+    PURSUIT -- cop 1 takes the shortest road to the target. Cop 2 takes the
+               shortest road that is NOT cop 1's, so the two of them arrive
+               from different directions instead of nose to tail.
+
+    blocked_edge is a road this cop recently failed to get down (a captured
+    robber parked across it, most likely). It stays barred for a few seconds so
+    the cop actually routes around rather than U-turning, driving back, and
+    hitting the same obstacle forever.
+
+    The pincer switches itself off inside PINCER_MIN_IN. Past that point the
+    capture test wants both cops close, and deliberately holding one on a
+    longer road would keep it out of range exactly when it is needed.
+    """
+    my_de = w_de[me]
+    if phase != PHASE_PURSUIT:
+        return patrol_plan_turn(me, w_de, w_frac, w_ok, bars)
+    if target == -1:
+        return patrol_plan_turn(me, w_de, w_frac, w_ok, bars)
+
+    t_de = w_de[target]
+    t_frac = w_frac[target]
+
+    # Cop 1 tails, cop 2 cuts off. The lead distance is what turns cop 2 from a
+    # second tail into an interceptor: aim far enough up the robber's road and
+    # the shortest way there is round the other side of the loop.
+    #
+    # Dropped inside the capture radius. At that range the aim point has to be
+    # the robber itself or the pair never both satisfy the radius test at the
+    # same instant, which is the whole capture condition.
+    raw_d = geodesic(my_de, w_frac[me], t_de, t_frac)
+    lead = COP_1_LEAD_IN
+    if me == ID_COP_2:
+        lead = COP_2_LEAD_IN
+    if raw_d <= CAPTURE_RADIUS_IN:
+        lead = 0.0
+    if lead > 0.0:
+        project_ahead(t_de, t_frac, lead)
+        t_de = PROJ_DE
+        t_frac = PROJ_FRAC
+
+    pincer_edge = -1
+    if me == ID_COP_2:
+        if w_ok[ID_COP_1] == 1:
+            my_d = geodesic(my_de, w_frac[me], t_de, t_frac)
+            sep = geodesic(my_de, w_frac[me], w_de[ID_COP_1], w_frac[ID_COP_1])
+            # Split off cop 1's road either because there is plenty of road left
+            # to make the detour back up, or -- more importantly -- because we
+            # are right on top of each other. Two cops running identical logic
+            # from a symmetric start converge onto the same point and then jam,
+            # and separation is the only thing that breaks the symmetry.
+            #
+            # Never inside the capture radius, though: the last few inches are
+            # exactly when the rule needs both of us close, and holding one cop
+            # out on a longer road there is how you lose a capture you had.
+            split = 0
+            if my_d > CAPTURE_RADIUS_IN:
+                if my_d > PINCER_MIN_IN:
+                    split = 1
+                if sep < COP_BUNCH_IN:
+                    split = 1
+            if split == 1:
+                # Re-run cop 1's own decision from its broadcast position. It is
+                # deterministic and we hold the same inputs it does, so this
+                # reproduces its answer without asking it for anything.
+                pt = best_turn_toward(w_de[ID_COP_1], t_de, t_frac, bars)
+                if pt != -1:
+                    pincer_edge = DE_EDGE[turn_result(w_de[ID_COP_1], pt)]
+
+    t = best_turn_toward(my_de, t_de, t_frac, bars_add(bars, pincer_edge))
+    if t == -1:
+        # Nothing left once the partner's road is excluded. Converging beats
+        # standing still, so drop the pincer but keep the physical block.
+        t = best_turn_toward(my_de, t_de, t_frac, bars)
+    if t == -1:
+        # The reroute bar is the only thing left in the way. Drop it -- it is a
+        # preference, and the timer will have expired by the time we get back
+        # there. The CORPSE bars stay: there is a wreck in those roads.
+        t = best_turn_toward(my_de, t_de, t_frac,
+                             corpse_bars(w_de, w_frac, w_dead))
+    if t == -1:
+        t = escape_turn(my_de, w_de, w_frac, w_dead)
+    return t
+
+
+def corpse_speed(de, frac, w_de, w_frac, w_dead):
+    """Speed forced by a corpse ahead on this road, or -1 for "nothing to say".
+
+    Two bands, and they are the same shape as the stop sign: ease off while it
+    is still a road away, come to rest a clear CORPSE_CLEAR_IN short of it. Then
+    stay there -- the road is closed, and the blocked-lane timer will turn the
+    robot round and route it somewhere else within BLOCKED_UTURN_MS.
+
+    Nobody is expected to reach this often. corpse_bars stops anyone CHOOSING a
+    closed road, so the only way onto one is to have been on it already when the
+    capture happened. This is the rule for that robot.
+    """
+    gap = corpse_gap_ahead(de, frac, w_de, w_frac, w_dead)
+    if gap >= BIG:
+        return -1
+    if gap <= CORPSE_CLEAR_IN:
+        return SPD_STOP
+    if gap <= CORPSE_CLEAR_IN + STOP_SLOW_IN:
+        return SPD_SLOW
+    return -1
+
+
+def cop_gap_speed_cap(me, w_de, w_frac, w_ok):
+    """Patrol spacing behind the partner, from radio positions alone: the cap
+    this cop's speed must not exceed, or -1 for "no cap".
+
+    Measured with usable_road, not raw distance, so a partner coming the OTHER
+    way reads as half the gap it looks like -- the same arithmetic the robbers
+    trust their lives to. Two bands, corpse-shaped: ease off inside
+    GAP_SLOW_IN, hold inside GAP_HOLD_IN.
+
+    Only the FOLLOWER stops: if the partner is pointed at me, we are not in a
+    tail, and two cops both applying a STOP would park nose to nose in the
+    middle of a road with nothing to un-park them. The follower test is which
+    of us has the other AHEAD by the shorter road; the head-on case degrades
+    to SLOW and resolves at the next junction.
+
+    A partner we cannot hear casts no cap at all. A silent radio must not be
+    able to park a cop, which is the same doctrine as the stop-sign hold.
+    """
+    other = ID_COP_1
+    if me == ID_COP_1:
+        other = ID_COP_2
+    if w_ok[other] == 0:
+        return -1
+    gap = usable_road(w_de[me], w_frac[me], w_de[other], w_frac[other])
+    if gap >= BIG:
+        return -1
+    if gap > GAP_SLOW_IN:
+        return -1
+    if gap > GAP_HOLD_IN:
+        return SPD_SLOW
+    theirs = dist_ahead(w_de[other], w_frac[other], w_de[me], w_frac[me])
+    mine = dist_ahead(w_de[me], w_frac[me], w_de[other], w_frac[other])
+    if theirs <= mine + EPS:
+        return SPD_SLOW
+    return SPD_STOP
+
+
+def cop_speed(me, w_de, w_frac, w_ok, w_dead, target, phase):
+    """Speed index for a cop.
+
+    In PURSUIT a cop never STOPs: with equal speeds on both teams, a stationary
+    cop is a cop that has left the chase. The two places a cop does stop are
+    the stop sign (right_of_way_hold's decision, made by the caller) and the
+    patrol gap hold behind its partner -- all this does otherwise is pick the
+    cruising band.
+    """
+    # A closed road outranks everything else here, including the rule that a cop
+    # in pursuit never stops. It is not a tactical choice: there is a wrecked
+    # robot across the lane and the course is one lane wide.
+    hazard = corpse_speed(w_de[me], w_frac[me], w_de, w_frac, w_dead)
+    if hazard != -1:
+        return hazard
+
+    if phase != PHASE_PURSUIT:
+        cap = cop_gap_speed_cap(me, w_de, w_frac, w_ok)
+        if cap != -1:
+            return cap
+        return SPD_CRUISE
+    if target == -1:
+        return SPD_CRUISE
+    d = geodesic(w_de[me], w_frac[me], w_de[target], w_frac[target])
+    if d < COP_EASE_IN:
+        # Close enough that flat-out would shunt the robber down the road
+        # instead of holding station beside it while the partner arrives.
+        return SPD_CRUISE
+    return SPD_FAST
+
+
+# ----------------------------------------------------------------------------
+# ROBBER
+# ----------------------------------------------------------------------------
+
+def nearest_cop_after_turn(out_de, w_de, w_frac, w_ok):
+    """Usable road down out_de before the closest cop stops it being road.
+
+    A robber choosing a turn is standing ON the junction, which is the tail of
+    out_de -- so this is nearest_cop_ahead from frac 0, and deliberately the
+    same function the bank exit uses. The first decision of the escape and every
+    one after it are then made by identical arithmetic.
+    """
+    return nearest_cop_ahead(out_de, 0.0, w_de, w_frac, w_ok)
+
+
+def robber_partner(me):
+    if me == ID_ROB_1:
+        return ID_ROB_2
+    return ID_ROB_1
+
+
+def road_touches_hub(de):
+    """1 if this road is one of the spokes -- either end of it is the hub."""
+    if DE_HEAD[de] == NODE_HUB:
+        return 1
+    if DE_TAIL[de] == NODE_HUB:
+        return 1
+    return 0
+
+
+def route_bonus(me, my_de, out_de):
+    """Inches of equivalent safety for a road matching this robber's half of the
+    city, at the FIRST junction out of the bank only. ROB_1 goes through the
+    middle, ROB_2 stays on the rim.
+
+    THE SPLIT IS ONE DECISION, NOT A ROUTING POLICY. Two robbers who bolt from
+    the same building in the same direction are one problem for the cops to
+    solve; sending them through different junctions makes it two, and the pincer
+    that beats a single evader has to be taken apart and used twice. That is
+    worth a lot, and it is worth it once.
+
+    Which is why it switches off as soon as they are off the bank's own road.
+    Applied for the whole chase it is not a split, it is a standing order to
+    prefer the middle of the city -- and the middle is the most dangerous ground
+    on this mat. Everything is within about 30 in of the hub and the capture
+    radius is 18, so a robber that keeps choosing spokes keeps walking back into
+    range: measured at 44% of its time on the spokes, and the first capture came
+    twice as fast. A robber goes THROUGH the intersection. It does not live in
+    it.
+
+    "Still on the bank's road" comes from the world model and needs no memory, so
+    the robot and the simulator cannot disagree about when it has expired.
+
+    It is LARGER than ROBBER_AVOID_IN and that is safe, because it is applied
+    strictly inside the gate: robber_turn ranks only roads that already have
+    enough usable road down them, and this reorders those. A preference may
+    choose between survivable roads. It may never choose which way to die.
+
+    Measured: the two robbers leave through different junctions in about 55% of
+    runs. The rest of the time the spoke genuinely is not safe at that moment and
+    both stay on the rim, which is the right answer and not something to tune
+    away.
+    """
+    if ROBBER_SCATTER_ENABLE == 0:
+        return 0.0
+    if DE_EDGE[my_de] != DE_EDGE[BANK_DE]:
+        return 0.0
+    spoke = road_touches_hub(out_de)
+    if me == ID_ROB_1:
+        if spoke == 1:
+            return ROBBER_ROUTE_BIAS_IN
+        return 0.0
+    if spoke == 1:
+        return 0.0 - ROBBER_ROUTE_BIAS_IN
+    return 0.0
+
+
+def robber_turn(me, w_de, w_frac, w_ok, w_dead, phase, bars):
+    """Which way this robber turns. Maximise distance from the nearest cop,
+    with three corrections that matter more than the raw score:
+
+      1. A road with a cop already close down it is refused outright, however
+         well it scores on paper -- that is driving into the closing jaw.
+      2. U-turns are penalised. Flipping direction is often optimal against a
+         single pursuer, and a robber that does it at every junction looks
+         broken rather than clever.
+      3. When the two robbers are close together they refuse each other's road,
+         so one capture does not hand the cops the second robber standing next
+         to the first.
+    """
+    my_de = w_de[me]
+    if phase != PHASE_PURSUIT:
+        return TURN_STRAIGHT
+
+    partner = robber_partner(me)
+
+    scatter = 0
+    if ROBBER_SCATTER_ENABLE == 1:
+        if w_ok[partner] == 1:
+            if geodesic(my_de, w_frac[me], w_de[partner], w_frac[partner]) < ROBBER_SCATTER_IN:
+                scatter = 1
+
+    # PASS 1 -- only roads with real room down them, ranked with the preferences.
+    #
+    # ROBBER_AVOID_IN is a GATE here, not a term in the score, and that
+    # distinction is the whole function. It used to be a large subtraction, which
+    # works right up until every road is bad -- and then every candidate carries
+    # the same huge negative, the ranking between them collapses, and whatever
+    # small preferences are left decide. Measured: cornered at the east junction
+    # with 11, 23 and 18 inches of road available, the robber took the ELEVEN,
+    # because that was the one its route preference liked. It drove down a spoke
+    # into the hub with both cops converging on it and was arrested 1.6 s later.
+    #
+    # Preferences may choose between roads that are all survivable. They may
+    # never choose which way to die.
+    best_t = -1
+    best_s = -BIG
+    t = 0
+    while t < N_TURNS:
+        out = TRANSITION_FLAT[my_de * N_TURNS + t]
+        if out != -1:
+            if turn_is_barred(out, bars) == 0:
+                s = nearest_cop_after_turn(out, w_de, w_frac, w_ok)
+                if s >= ROBBER_AVOID_IN:
+                    if t == TURN_UTURN:
+                        s = s - ROBBER_UTURN_PENALTY_IN
+                    if scatter == 1:
+                        if DE_EDGE[out] == DE_EDGE[w_de[partner]]:
+                            s = s - ROBBER_SCATTER_IN
+                    s = s + route_bonus(me, my_de, out)
+                    if s > best_s + EPS:
+                        best_s = s
+                        best_t = t
+        t = t + 1
+    if best_t != -1:
+        return best_t
+
+    # PASS 2 -- boxed in. Take the most road there is, and drop every preference:
+    # not the partner's road, not this robber's half of the city. Both exist to
+    # make two robbers harder to catch than one, and neither is worth anything to
+    # a robber that is about to be caught right now.
+    #
+    # The U-turn penalty stays, small, because turning round is often genuinely
+    # the best escape here and the penalty is only there to stop a robber
+    # flip-flopping at every junction when nothing is chasing it closely.
+    t = 0
+    while t < N_TURNS:
+        out = TRANSITION_FLAT[my_de * N_TURNS + t]
+        if out != -1:
+            # A CLOSED road is not a worse option, it is not an option. Skipped
+            # outright here rather than penalised, which is what the reroute bar
+            # gets, because that one is only a preference.
+            if turn_is_barred(out, corpse_bars(w_de, w_frac, w_dead)) == 0:
+                s = nearest_cop_after_turn(out, w_de, w_frac, w_ok)
+                if t == TURN_UTURN:
+                    s = s - ROBBER_UTURN_PENALTY_IN
+                if turn_is_barred(out, bars) == 1:
+                    s = s - ROBBER_AVOID_IN
+                if s > best_s + EPS:
+                    best_s = s
+                    best_t = t
+        t = t + 1
+    if best_t == -1:
+        best_t = escape_turn(my_de, w_de, w_frac, w_dead)
+    return best_t
+
+
+def robber_speed(me, w_de, w_frac, w_ok, w_dead, phase):
+    """Robbers run flat out whenever they are loose. There is no situation
+    where a slower robber survives longer -- the cops move at the same speed."""
+    if phase != PHASE_PURSUIT:
+        return SPD_STOP
+    hazard = corpse_speed(w_de[me], w_frac[me], w_de, w_frac, w_dead)
+    if hazard != -1:
+        return hazard
+    return SPD_FAST
+
+
+def robber_exit_de(me, w_de, w_frac, w_ok):
+    """Which way round to join the line when coming off the bank.
+
+    SAFETY, AND NOTHING ELSE. Both robbers ask the same question about the same
+    building and get the same answer, so they leave together and in the same
+    direction. Whichever way has more usable road wins.
+
+    Measured with dist_ahead from the parking spot, NOT from the ends of the
+    arc: the bank is 8 in from one junction and 20 in from the other, and
+    measuring from the nodes made a patrol car bearing down on the near one look
+    like a car 29 in away. The robber drove into it and was arrested 2.4 s after
+    reaching the line, every run.
+
+    THE TWO ROBBERS ARE NOT SPLIT HERE, and that was tried first. Sending ROB_1
+    out of the hub-ward end and ROB_2 the other way splits them immediately and
+    looks exactly right -- but on this mat the hub-ward end of the bank arc is
+    also where the cops come back out of the hub, about 9 in away, so the split
+    was really a rule for deciding which robber to sacrifice. It cost 20 points
+    of both-caught and killed ROB_1 within 4 s.
+
+    They split at the FIRST JUNCTION instead, by route_bonus, where there is a
+    real choice between the spoke into the middle and the arc round the rim and
+    both of them have been scored for safety first. That is also the more
+    faithful reading of "one goes through the intersection": through it, on the
+    far side of a junction, rather than out of a building.
+    """
+    a = BANK_DE
+    b = DE_REVERSE[BANK_DE]
+    if nearest_cop_ahead(b, 1.0 - BANK_FRAC, w_de, w_frac, w_ok) > \
+            nearest_cop_ahead(a, BANK_FRAC, w_de, w_frac, w_ok) + EPS:
+        return b
+    return a
+
+
+def bank_exit_clear_in(w_de, w_frac, w_ok):
+    """Usable road out of the bank, the BETTER of the two directions along its
+    road, measured from the join point with the same arithmetic robber_exit_de
+    uses to choose between them. Asks about the BANK, not about any robber, so
+    both robbers get the same answer on the same decision."""
+    a = nearest_cop_ahead(BANK_DE, BANK_FRAC, w_de, w_frac, w_ok)
+    b = nearest_cop_ahead(DE_REVERSE[BANK_DE], 1.0 - BANK_FRAC, w_de, w_frac, w_ok)
+    if b > a:
+        return b
+    return a
+
+
+def robber_breakout_clear(w_de, w_frac, w_ok):
+    """1 when this decision's radio picture says leaving the bank is
+    survivable: at least one way out has BREAKOUT_CLEAR_IN of USABLE road.
+
+    Usable road, not distance -- that is the whole fix. The release this
+    replaces (an operator button the robbers obeyed instantly, and before
+    that a timer) kept firing with a patrol car about 9 inches from the bank:
+    at equal speeds, "9 inches away and closing" is 4.5 inches of road and
+    then a police car, and the first robber out was arrested within seconds,
+    every single run. usable_road already halves the gap to an oncoming car,
+    so that moment scores 4.5 against a 30-inch bar and is refused. Do not
+    re-tune BREAKOUT_CLEAR_IN below the teens or that failure comes back.
+
+    Stale radio reads as clear (nearest_cop_ahead returns BIG with nobody
+    audible) -- the patience timer in robber_breakout bounds how wrong that
+    can go, and a robber that cannot hear the world has no better information
+    to wait for.
+    """
+    if bank_exit_clear_in(w_de, w_frac, w_ok) >= BREAKOUT_CLEAR_IN:
+        return 1
+    return 0
+
+
+def robber_breakout(clear_streak, armed_ms):
+    """1 = go, now. The robbers are ARMED by the pursuit broadcast but pick
+    their own moment: BREAKOUT_STREAK consecutive clear decisions -- one clear
+    radio frame is one packet, not a gap in traffic -- or BREAKOUT_PATIENCE_MS
+    since arming, so the show never stalls at the bank. Both robbers run this
+    on near-identical inputs, so they leave together, and robber_exit_de
+    already sends them out the same way."""
+    if armed_ms >= BREAKOUT_PATIENCE_MS:
+        return 1
+    if clear_streak >= BREAKOUT_STREAK:
+        return 1
+    return 0
+
+
+# ----------------------------------------------------------------------------
+# CAPTURE  (evaluated by the base station; duplicated nowhere else)
+# ----------------------------------------------------------------------------
+
+def cops_within_radius(w_de, w_frac, w_ok, r):
+    """How many cops are currently inside CAPTURE_RADIUS_IN of robber r."""
+    n = 0
+    c = ID_COP_1
+    while c <= ID_COP_2:
+        if w_ok[c] == 1:
+            if geodesic(w_de[c], w_frac[c], w_de[r], w_frac[r]) <= CAPTURE_RADIUS_IN:
+                n = n + 1
+        c = c + 1
+    return n
+
+
+def capture_test(w_de, w_frac, w_ok, r):
+    """1 if robber r satisfies the instantaneous capture condition.
+
+    This is only half the rule. The caller must also require it to hold for
+    CAPTURE_HOLD_S continuously -- positions arrive over an unacknowledged
+    radio link and one corrupted packet must not be able to end a run.
+    """
+    if w_ok[r] != 1:
+        return 0
+    if cops_within_radius(w_de, w_frac, w_ok, r) >= COPS_REQUIRED_FOR_CAPTURE:
+        return 1
+    return 0
+
+
+# ----------------------------------------------------------------------------
+# LOCALIZATION
+# ----------------------------------------------------------------------------
+
+def frac_from_elapsed(de, elapsed_ms, speed_ips):
+    """How far along the current road we must be, from time and commanded speed.
+
+    Deliberately NOT from the wheel encoders. The Maqueen extension exposes a
+    real-time SPEED, not a cumulative tick count, so anything built on
+    differencing it is measuring acceleration and calling it distance. This
+    estimate is cruder but its error is bounded and it resets to exactly zero at
+    every junction, so it can never accumulate across the mat.
+    """
+    L = DE_LEN[de]
+    if L <= 0.0:
+        return 0.0
+    f = (elapsed_ms / 1000.0) * speed_ips / L
+    if f < 0.0:
+        return 0.0
+    if f > 1.0:
+        return 1.0
+    return f
+
+
+def edge_travel_ms(de, speed_ips):
+    """Nominal time to drive the whole of a road. A junction that has not
+    arrived by a comfortable multiple of this means we are lost."""
+    if speed_ips <= 0.0:
+        return 1000000
+    return int(1000.0 * DE_LEN[de] / speed_ips)
