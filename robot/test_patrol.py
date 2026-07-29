@@ -10,6 +10,7 @@ import ast
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(HERE, "patrol_config.py")
 SOURCE_PATH = os.path.join(HERE, "patrol_main.py")
 BUILD_PATH = os.path.join(HERE, "build", "patrol.py")
 
@@ -84,10 +85,15 @@ def first_lap(start_de, values):
 
 
 def main():
-    values = literals(SOURCE_PATH)
+    # The tunables live in patrol_config.py and the logic in patrol_main.py;
+    # build.py concatenates them in that order, so the checks below read both.
+    values = literals(CONFIG_PATH)
+    values.update(literals(SOURCE_PATH))
     rules = literals(os.path.join(HERE, "rules.py"))
-    with open(SOURCE_PATH) as fh:
+    with open(CONFIG_PATH) as fh:
         source = fh.read()
+    with open(SOURCE_PATH) as fh:
+        source = source + fh.read()
     with open(BUILD_PATH) as fh:
         built = fh.read()
 
@@ -109,9 +115,9 @@ def main():
           "read_ultrasonic" in source and "GAP_TARGET_CM" in source)
     check("M3 reads learned red block width for distance/braking",
           "reade_box" in source and "BRAKE_DECEL_CM_S2" in source)
-    check("M4 reads encoder speed and has both posted-limit IDs",
+    check("M4 reads encoder speed and has a posted speed-limit sign",
           "read_real_time_speed" in source
-          and "SLOW_SIGN_ID" in source and "NORMAL_SIGN_ID" in source)
+          and "SPEED_SIGN_ID" in source and "SPEED_ZONE_LAMBDA" in source)
     check("M5 radio intent and wait-token modes are present",
           "MODE_WAIT" in source and "MODE_CROSS" in source
           and "radio.on_received_number" in source)
@@ -209,6 +215,18 @@ def main():
     check("a one-cop test does not wait forever for a nonexistent partner",
           priority["right_of_way_hold"](3000) == 0)
 
+    # A partner that dies mid-transaction must not park this cop in the
+    # junction for the rest of the run: every yield is patience-bounded.
+    priority.update({
+        "partner_ever_seen": 1,
+        "partner_last_ms": -10000,
+        "partner_mode": values["MODE_CROSS"],
+    })
+    check("a lost partner still holds this cop before MAX_YIELD_MS",
+          priority["right_of_way_hold"](values["MAX_YIELD_MS"] - 1) == 1)
+    check("but the yield releases once MAX_YIELD_MS has elapsed",
+          priority["right_of_way_hold"](values["MAX_YIELD_MS"]) == 0)
+
     # Execute the exact radio encoder/decoder fields at their boundaries.
     packet = exact_functions(
         {"edge_fraction", "pack_state", "packet_sender", "packet_de",
@@ -259,7 +277,7 @@ def main():
          "outer_coordinate_cm", "outer_gap_cm", "desired_speed_cm_s"},
         dict(values))
     target.update({
-        "posted_limit_cm_s": values["NORMAL_LIMIT_CM_S"],
+        "speed_zone_until_ms": -1,
         "waiting_since_ms": -1,
         "current_de": 8,
         "edge_start_cm": 0,
@@ -286,32 +304,116 @@ def main():
     })
     check("unsafe ultrasonic outer gap commands a full stop",
           target["desired_speed_cm_s"](1000) == 0)
+
+    # M2. The proportional law is centred on GAP_TARGET_CM: exactly at the
+    # target it must command the SAME speed as the car ahead, so the spacing
+    # holds instead of oscillating. The previous bang-bang law dropped to
+    # SLOW_LIMIT_CM_S here, which is what produced stop-and-go.
     target["distance_ahead_cm"] = values["GAP_TARGET_CM"]
-    check("outer gap inside the tolerance band commands slow speed",
+    check("at the target gap the follower holds station at the posted limit",
           target["desired_speed_cm_s"](1000)
-          == values["SLOW_LIMIT_CM_S"])
+          == values["NORMAL_LIMIT_CM_S"])
+    target["distance_ahead_cm"] = values["GAP_TARGET_CM"] - 3
+    closing = target["desired_speed_cm_s"](1000)
+    check("inside the target gap the follower eases off but keeps moving",
+          0 < closing < values["NORMAL_LIMIT_CM_S"])
+    target["distance_ahead_cm"] = values["ESTOP_CM"] - 1
+    check("the ultrasonic e-stop fires below ESTOP_CM",
+          target["desired_speed_cm_s"](1000) == 0)
     target.update({
         "current_de": 13,
         "distance_ahead_cm": 999,
-        "posted_limit_cm_s": values["SLOW_LIMIT_CM_S"],
     })
-    check("instructor-defined inner-track zone enforces slow speed",
+    check("an inner spoke with no traffic runs at the inner map limit",
           target["desired_speed_cm_s"](1000)
           == values["SLOW_LIMIT_CM_S"])
     target.update({
         "current_de": 0,
-        "speed_marker_seen": 0,
         "partner_last_ms": -10000,
         "distance_ahead_cm": 999,
     })
-    check("instructor-defined outer-track zone restores normal speed",
+    check("a stale partner and a clear road cast no cap at all",
           target["desired_speed_cm_s"](1000)
           == values["NORMAL_LIMIT_CM_S"])
-    target["speed_marker_seen"] = 1
-    target["posted_limit_cm_s"] = values["SLOW_LIMIT_CM_S"]
-    check("optional learned speed marker overrides the map zone",
+
+    # M4. The posted sign multiplies whichever map limit applies.
+    target["speed_zone_until_ms"] = 5000
+    check("a live speed zone multiplies the outer limit by lambda",
           target["desired_speed_cm_s"](1000)
-          == values["SLOW_LIMIT_CM_S"])
+          == values["NORMAL_LIMIT_CM_S"] * values["SPEED_ZONE_LAMBDA"])
+    target["current_de"] = 13
+    check("lambda never commands below the motor dead band",
+          target["desired_speed_cm_s"](1000)
+          == values["SPEED_ZONE_MIN_CM_S"])
+    target.update({"current_de": 0, "speed_zone_until_ms": -1})
+    check("an expired zone restores the full posted limit",
+          target["desired_speed_cm_s"](1000)
+          == values["NORMAL_LIMIT_CM_S"])
+
+    # M4 zone lifecycle: arm on confirmed sightings, expire after
+    # SPEED_ZONE_MS, and refuse to re-arm until the cooldown has passed.
+    zone = exact_functions(
+        {"poll_camera", "update_speed_zone", "in_speed_zone"}, dict(values))
+    seen = [1]
+
+    def fake_visible(sign_id):
+        if sign_id == values["SPEED_SIGN_ID"]:
+            return seen[0]
+        return 0
+
+    zone.update({
+        "hal_camera_request": lambda: None,
+        "hal_sign_visible": fake_visible,
+        "hal_sign_width": lambda sign_id: 0,
+        "hal_show_speed_zone": lambda active: None,
+        "next_husky_poll": 0,
+        "red_seen_count": 0,
+        "red_clear_count": 0,
+        "red_visible": 0,
+        "red_distance_cm": 999,
+        "sign_served": 0,
+        "speed_sign_streak": 0,
+        "speed_zone_until_ms": -1,
+        "speed_zone_rearm_ms": 0,
+    })
+
+    poll_ms = values["HUSKY_POLL_MS"]
+
+    def poll_until(env, start_ms, end_ms):
+        """Run the real camera poll and expiry over a span of milliseconds.
+
+        Mirrors the main loop's order: poll_camera can arm, update_speed_zone
+        can expire, and the sign stays in frame throughout.
+        """
+        now = start_ms
+        while now <= end_ms:
+            env["poll_camera"](now)
+            env["update_speed_zone"](now)
+            now = now + poll_ms
+        return env["in_speed_zone"]()
+
+    zone["poll_camera"](0)
+    check("one sighting is not enough to arm the zone",
+          zone["in_speed_zone"]() == 0)
+    zone["poll_camera"](poll_ms)
+    check("SPEED_SIGN_CONFIRM_FRAMES sightings arm the zone",
+          zone["in_speed_zone"]() == 1)
+
+    # The clock runs from the sighting that armed it, not from the last one.
+    expiry = poll_ms + values["SPEED_ZONE_MS"]
+    check("the zone is timed from the first confirmed sighting",
+          zone["speed_zone_until_ms"] == expiry)
+    check("re-seeing the same sign does not extend a live zone",
+          poll_until(zone, poll_ms * 2, expiry - poll_ms) == 1
+          and zone["speed_zone_until_ms"] == expiry)
+    check("the zone expires on its own after SPEED_ZONE_MS",
+          poll_until(zone, expiry, expiry) == 0)
+
+    cooldown_end = expiry + values["SPEED_ZONE_COOLDOWN_MS"]
+    check("the sign still in frame cannot re-arm during the cooldown",
+          poll_until(zone, expiry + poll_ms, cooldown_end - poll_ms) == 0)
+    check("a sign seen after the cooldown arms the zone again",
+          poll_until(zone, cooldown_end, cooldown_end + poll_ms * 3) == 1)
 
     # Execute the exact encoder speed controller.
     speed = exact_functions({"update_speed_controller"}, dict(values))

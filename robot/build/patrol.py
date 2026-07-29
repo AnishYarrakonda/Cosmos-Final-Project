@@ -1,7 +1,7 @@
 # ============================================================================
 # patrol.py -- GENERATED. Do not edit; edit the sources and re-run robot/build.py.
 #
-# Built from: patrol_main.py
+# Built from: patrol_config.py, patrol_main.py
 #
 # Paste this entire file into the MakeCode Python view. Add both extensions BY
 # URL first (searching for "Maqueen Plus V3" finds nothing -- DFRobot folded V3
@@ -10,6 +10,211 @@
 #     https://github.com/DFRobot/pxt-DFRobot_HuskyLens
 # ============================================================================
 
+
+
+# --------------------------------------------------------------------------
+# ---- patrol_config.py
+# --------------------------------------------------------------------------
+
+# ============================================================================
+# TUNING FOR THE STANDALONE M1-M5 MILESTONE PATROL.
+#
+# THIS IS THE ONLY FILE YOU NEED TO EDIT TO RETUNE THE ROBOT.
+#
+# It is concatenated ahead of patrol_main.py by robot/build.py, so every name
+# here is already defined by the time the program runs. patrol_main.py holds
+# the logic and the measured mat topology; this file holds the numbers.
+#
+# After changing anything here:
+#
+#     python3 robot/build.py
+#
+# then paste robot/build/patrol.py into MakeCode and reflash both cops.
+#
+# Values marked UNCALIBRATED are reasoned starting points, not measurements.
+# They are expected to need a pass on the real mat.
+# ============================================================================
+
+
+# ---- M1: line following ----------------------------------------------------
+
+# Slightly below the previous 120: still substantially faster than the original
+# 60, but leaves enough sensor updates to hold the tight loop curves.
+BASE_SPEED = 100
+
+# The working tutorial uses 80 on the outside wheel and 30 on the inside wheel.
+# Keep the same 3/8 ratio when the speed-limit controller requests a lower PWM.
+LINE_MIN_SPEED = 35
+LINE_MAX_SPEED = 80
+LINE_SOFT_NUMERATOR = 3
+LINE_SOFT_DENOMINATOR = 8
+
+# A blue grid mark is narrow. When both sensors briefly see blue, keep going
+# straight through it instead of declaring the white road lost.
+BLUE_CROSS_MS = 260
+
+# If blue lasts longer, search in the direction where white was last seen.
+SEARCH_SPEED = 35
+
+
+# ---- M3: stop sign ---------------------------------------------------------
+
+# Stop approaches are distance/braking based rather than a fixed delay.
+APPROACH_SPEED = 70
+APPROACH_SEARCH_SPEED = 32
+APPROACH_MAX_SPEED = 85
+
+RED_ID = 1
+RED_CONFIRM_FRAMES = 2
+RED_CLEAR_FRAMES = 4
+
+# Camera ranging: distance_cm = SIGN_K_CM_PX / red block width_px.
+# UNCALIBRATED -- mirrors the project's provisional 320 inch-pixel figure.
+# docs/patrol_milestones.md has the four-point measurement procedure. The
+# braking controller is implemented, but this constant is what decides whether
+# the bumper actually stops in the graded zone.
+SIGN_K_CM_PX = 813
+STOP_TARGET_CM = 20
+BRAKE_DECEL_CM_S2 = 25
+
+# How long the car sits at the line before right-of-way is even considered.
+MIN_STOP_HOLD_MS = 2000
+
+
+# ---- M4: posted speed limit ------------------------------------------------
+#
+# The HuskyLens runs ONE algorithm at a time, so the speed-limit sign shares
+# COLOR_RECOGNITION with the stop sign and is told apart by learned colour ID:
+#
+#     colour ID 1 = red STOP sign
+#     colour ID 2 = speed-limit sign
+#
+# ID 2 must not be red (that is ID 1), not white (that is the road), and NOT
+# BLUE -- the mat's blue grid marks are in the camera's view and would arm the
+# zone by accident. Use a saturated green or orange.
+#
+# Behaviour: SPEED_SIGN_CONFIRM_FRAMES consecutive sightings arm the zone. For
+# the next SPEED_ZONE_MS the posted limit is multiplied by SPEED_ZONE_LAMBDA.
+# The timer runs from the FIRST sighting -- seeing the same sign again while
+# the zone is live does not extend it. When it expires, the sign cannot re-arm
+# for SPEED_ZONE_COOLDOWN_MS, which is what stops the sign still sitting in
+# frame from immediately re-triggering.
+
+SPEED_SIGN_ID = 2
+SPEED_SIGN_CONFIRM_FRAMES = 2
+
+# The coefficient. 0.5 = half speed.
+SPEED_ZONE_LAMBDA = 0.5
+
+# T -- how long the zone lasts after the first confirmed sighting.
+SPEED_ZONE_MS = 6000
+
+# Re-arm lockout once the zone expires. Long enough that the car has driven
+# well clear of the sign that armed it.
+SPEED_ZONE_COOLDOWN_MS = 10000
+
+# Floor, in cm/s. SPEED_PWM_MIN is the smallest PWM the motors respond to at
+# all, so lambda must not be allowed to command a speed below what the wheels
+# can physically deliver -- the car would stall instead of slowing.
+SPEED_ZONE_MIN_CM_S = 5
+
+# Posted limits and the closed-loop wheel-speed controller. The controller
+# regulates on the encoder reading, which is what M4 asks for.
+# UNCALIBRATED.
+NORMAL_LIMIT_CM_S = 14
+SLOW_LIMIT_CM_S = 8
+STOP_APPROACH_CM_S = 6
+SPEED_KP_PWM = 2.5
+SPEED_PWM_MIN = 38
+SPEED_PWM_MAX = 110
+
+# 1 = print "target vs measured" to the serial console once per odometry poll.
+# This is the evidence that the encoder speed actually halves inside a zone.
+# Set to 0 for the graded run if the serial traffic is a distraction.
+DEBUG_SPEED_SERIAL = 1
+
+# How often the camera is asked for a frame. One request serves both sign IDs.
+HUSKY_POLL_MS = 300
+
+
+# ---- M2: gap keeping -------------------------------------------------------
+#
+# The gap to the car ahead comes from the RADIO first: both cops broadcast
+# their graph position, which works around corners and through the cusps where
+# the ultrasonic sees nothing. The forward ultrasonic can only ever make the
+# gap estimate SMALLER, so a sensor dropout degrades to radio-only rather than
+# to a collision.
+#
+# The controller is proportional and centred on GAP_TARGET_CM: at exactly the
+# target gap it commands the same speed as the car ahead, so the spacing holds
+# instead of hunting.
+
+GAP_TARGET_CM = 35
+GAP_TOLERANCE_CM = 5
+GAP_STOP_CM = 30
+GAP_SENSOR_MAX_CM = 80
+
+# cm/s of speed change per cm of gap error. Raise it to close a gap faster,
+# lower it if the follower surges. UNCALIBRATED.
+GAP_KP_CM_S_PER_CM = 0.6
+
+# Hard ultrasonic stop, on every track including the inner spokes. This is a
+# safety net, not gap keeping -- it is below GAP_STOP_CM and should never fire
+# during a healthy run.
+ESTOP_CM = 8
+
+DISTANCE_POLL_MS = 80
+
+
+# ---- M5: centre intersection transaction -----------------------------------
+
+RADIO_GROUP = 23
+BROADCAST_MS = 200
+RADIO_STALE_MS = 5000
+SOLO_START_TIMEOUT_MS = 2000
+
+# Right-of-way is first-to-stop-goes-first. Each cop stamps one fixed
+# mission-relative arrival tick when it reaches the line; the earlier tick has
+# priority, and arrivals within ARRIVAL_TIE_TOKENS resolve to the lower cop ID
+# so both cars always reach the same answer.
+ARRIVAL_TOKEN_MS = 100
+ARRIVAL_TIE_TOKENS = 3
+
+# Bounded patience. Every reason to hold at the line expires after this, so a
+# partner that dies mid-transaction cannot leave a cop parked in the junction
+# for the rest of the run. UNCALIBRATED.
+MAX_YIELD_MS = 8000
+
+# How far the body must travel out of the junction before the crossing cop
+# stops broadcasting CENTRE OCCUPIED.
+CENTRE_CLEAR_CM = 15
+
+
+# ---- Intersection detection and turning ------------------------------------
+
+# An intersection is a broad white bar under at least four of the five
+# sensors. Multiple frames reject a one-sample reflection.
+INTERSECTION_WHITE_COUNT = 4
+INTERSECTION_CONFIRM_FRAMES = 3
+MIN_JUNCTION_GAP_CM = 15
+MIN_JUNCTION_REARM_MS = 1500
+
+# The front sensor bar reaches a crossing before the wheel axle. Move the axle
+# into the intersection before pivoting, then rotate through blue and stop only
+# after the middle sensor reacquires the selected white branch.
+INTERSECTION_ENTRY_SPEED = 65
+INTERSECTION_CENTER_MS = 450
+TURN_SPEED = 42
+MIN_TURN_MS = 180
+MAX_TURN_MS = 3000
+TURN_ROAD_CONFIRM = 3
+TURN_SETTLE_MS = 100
+JUNCTION_CLEAR_MS = 180
+
+
+# ---- Odometry --------------------------------------------------------------
+
+ODOM_POLL_MS = 250
 
 
 # --------------------------------------------------------------------------
@@ -36,9 +241,11 @@
 #
 # Put HuskyLens in I2C mode and teach:
 #   colour ID 1 = red STOP sign
-# Optional additions (the real mat has only the two STOP signs):
-#   colour ID 2 = SLOW speed-limit override
-#   colour ID 3 = NORMAL speed-limit override
+#   colour ID 2 = speed-limit sign  (see SPEED_SIGN_ID in patrol_config.py)
+#
+# EVERY TUNABLE NUMBER LIVES IN robot/patrol_config.py, which build.py
+# concatenates ahead of this file. This file holds the logic and the measured
+# mat topology; edit the config for speeds, timings and thresholds.
 #
 # POSITION ORIGINS:
 #   C1 starts just after TOP, heading clockwise toward RIGHT.
@@ -47,91 +254,10 @@
 # known poses are required.
 # ============================================================================
 
-# Slightly below the previous 120: still substantially faster than the original
-# 60, but leaves enough sensor updates to hold the tight loop curves.
-BASE_SPEED = 100
-
-# The working tutorial uses 80 on the outside wheel and 30 on the inside wheel.
-# Keep the same 3/8 ratio when the speed-limit controller requests a lower PWM.
-LINE_MIN_SPEED = 35
-LINE_MAX_SPEED = 80
-LINE_SOFT_NUMERATOR = 3
-LINE_SOFT_DENOMINATOR = 8
-
-# A blue grid mark is narrow.  When both sensors briefly see blue, keep going
-# straight through it instead of declaring the white road lost.
-BLUE_CROSS_MS = 260
-
-# If blue lasts longer, search in the direction where white was last seen.
-SEARCH_SPEED = 35
-
-# Stop approaches are now distance/braking based rather than a fixed delay.
-APPROACH_SPEED = 70
-APPROACH_SEARCH_SPEED = 32
-APPROACH_MAX_SPEED = 85
-HUSKY_POLL_MS = 300
-RED_CONFIRM_FRAMES = 2
-RED_CLEAR_FRAMES = 4
-RED_ID = 1
-SLOW_SIGN_ID = 2
-NORMAL_SIGN_ID = 3
-SPEED_SIGN_CONFIRM_FRAMES = 2
-
-# Camera ranging: distance_cm = SIGN_K_CM_PX / red block width_px. The default
-# mirrors the project's provisional 320 inch-pixel calibration. Re-measure this
-# with the real signs for a graded braking-distance result.
-SIGN_K_CM_PX = 813
-STOP_TARGET_CM = 20
-BRAKE_DECEL_CM_S2 = 25
-
-# Posted limits and closed-loop wheel-speed controller.
-NORMAL_LIMIT_CM_S = 14
-SLOW_LIMIT_CM_S = 8
-STOP_APPROACH_CM_S = 6
-SPEED_KP_PWM = 2.5
-SPEED_PWM_MIN = 38
-SPEED_PWM_MAX = 110
-
-# M2 following-gap target and tolerance. Ultrasonic control applies only on the
-# outer track, where another object in the lane is the partner cop.
-GAP_TARGET_CM = 35
-GAP_TOLERANCE_CM = 5
-GAP_STOP_CM = 30
-GAP_SENSOR_MAX_CM = 80
-DISTANCE_POLL_MS = 80
-
-# Two-cop radio and four-way-stop timing.
-RADIO_GROUP = 23
-BROADCAST_MS = 200
-RADIO_STALE_MS = 5000
-SOLO_START_TIMEOUT_MS = 2000
-ARRIVAL_TOKEN_MS = 100
-ARRIVAL_TIE_TOKENS = 3
-MIN_STOP_HOLD_MS = 2000
+# Radio packet mode field. Protocol, not tuning, so it stays with the logic.
 MODE_DRIVE = 1
 MODE_WAIT = 2
 MODE_CROSS = 3
-CENTRE_CLEAR_CM = 15
-
-# An intersection is a broad white bar under at least four of the five
-# sensors. Multiple frames reject a one-sample reflection.
-INTERSECTION_WHITE_COUNT = 4
-INTERSECTION_CONFIRM_FRAMES = 3
-MIN_JUNCTION_GAP_CM = 15
-MIN_JUNCTION_REARM_MS = 1500
-
-# The front sensor bar reaches a crossing before the wheel axle. Move the axle
-# into the intersection before pivoting, then rotate through blue and stop only
-# after the middle sensor reacquires the selected white branch.
-INTERSECTION_ENTRY_SPEED = 65
-INTERSECTION_CENTER_MS = 450
-TURN_SPEED = 42
-MIN_TURN_MS = 180
-MAX_TURN_MS = 3000
-TURN_ROAD_CONFIRM = 3
-TURN_SETTLE_MS = 100
-JUNCTION_CLEAR_MS = 180
-ODOM_POLL_MS = 250
 
 # Small graph-localization table copied from the measured mat topology.
 # Nodes: top=0, right=1, bottom=2, left=3, centre=4.
@@ -180,10 +306,15 @@ red_seen_count = 0
 red_clear_count = 0
 red_distance_cm = 999
 red_visible = 0
-slow_sign_streak = 0
-normal_sign_streak = 0
-posted_limit_cm_s = NORMAL_LIMIT_CM_S
-speed_marker_seen = 0
+
+# M4 posted-limit zone. speed_zone_until_ms >= 0 means the zone is live; the
+# clock runs from the FIRST confirmed sighting and re-detections cannot extend
+# it. speed_zone_rearm_ms is the cooldown that stops the same sign, still
+# sitting in frame when the zone expires, from immediately re-arming it.
+speed_sign_streak = 0
+speed_zone_until_ms = -1
+speed_zone_rearm_ms = 0
+next_speed_log_ms = 0
 
 # Encoder odometry. Maqueen V3 reports each wheel's real-time speed in cm/s;
 # integrating their average gives approximate distance travelled along the
@@ -329,6 +460,24 @@ def hal_sign_visible(sign_id: number):
 
 def hal_sign_width(sign_id: number):
     return huskylens.reade_box(sign_id, Content1.WIDTH)
+
+
+def hal_show_speed_zone(active: number):
+    # Only called on a zone transition, never every pass: the display blocks.
+    # "S" for the slow zone -- a single character, like the boot displays.
+    if active == 1:
+        basic.show_string("S")
+    else:
+        basic.clear_screen()
+
+
+def hal_log_speed(target_cm_s: number, measured_cm_s: number,
+                  in_zone: number):
+    if DEBUG_SPEED_SERIAL == 0:
+        return
+    serial.write_line("zone=" + str(in_zone)
+                      + " target=" + str(target_cm_s)
+                      + " measured=" + str(measured_cm_s))
 
 
 def hal_radio_send(value: number):
@@ -654,8 +803,8 @@ def choose_milestone_turn(de: number):
 
 def poll_camera(now: number):
     global next_husky_poll, red_seen_count, red_clear_count
-    global red_visible, red_distance_cm, slow_sign_streak, normal_sign_streak
-    global posted_limit_cm_s, speed_marker_seen, sign_served
+    global red_visible, red_distance_cm, sign_served
+    global speed_sign_streak, speed_zone_until_ms
 
     if now < next_husky_poll:
         return
@@ -678,21 +827,46 @@ def poll_camera(now: number):
             red_visible = 0
             red_distance_cm = 999
 
-    if hal_sign_visible(SLOW_SIGN_ID) == 1:
-        slow_sign_streak = slow_sign_streak + 1
-        normal_sign_streak = 0
-        if slow_sign_streak >= SPEED_SIGN_CONFIRM_FRAMES:
-            posted_limit_cm_s = SLOW_LIMIT_CM_S
-            speed_marker_seen = 1
-    elif hal_sign_visible(NORMAL_SIGN_ID) == 1:
-        normal_sign_streak = normal_sign_streak + 1
-        slow_sign_streak = 0
-        if normal_sign_streak >= SPEED_SIGN_CONFIRM_FRAMES:
-            posted_limit_cm_s = NORMAL_LIMIT_CM_S
-            speed_marker_seen = 1
+    # M4. The same latched frame that answered for the red sign answers for the
+    # speed-limit colour, so this costs no extra camera traffic. The zone is
+    # armed here and expires in update_speed_zone, which runs every pass --
+    # this function only runs once per HUSKY_POLL_MS.
+    if hal_sign_visible(SPEED_SIGN_ID) == 1:
+        speed_sign_streak = speed_sign_streak + 1
+        if (speed_sign_streak >= SPEED_SIGN_CONFIRM_FRAMES
+                and speed_zone_until_ms < 0
+                and now >= speed_zone_rearm_ms):
+            speed_zone_until_ms = now + SPEED_ZONE_MS
+            hal_show_speed_zone(1)
     else:
-        slow_sign_streak = 0
-        normal_sign_streak = 0
+        speed_sign_streak = 0
+
+
+def update_speed_zone(now: number):
+    # Expiry has to be checked every pass, not on the camera poll: poll_camera
+    # returns early between polls, which would let the zone overrun by up to
+    # HUSKY_POLL_MS.
+    global speed_zone_until_ms, speed_zone_rearm_ms
+    if speed_zone_until_ms >= 0 and now >= speed_zone_until_ms:
+        speed_zone_until_ms = -1
+        speed_zone_rearm_ms = now + SPEED_ZONE_COOLDOWN_MS
+        hal_show_speed_zone(0)
+
+
+def in_speed_zone():
+    if speed_zone_until_ms >= 0:
+        return 1
+    return 0
+
+
+def maybe_log_speed(now: number, target_cm_s: number):
+    # M4 evidence: commanded target against the speed the encoders actually
+    # report, at the odometry rate rather than the loop rate.
+    global next_speed_log_ms
+    if now < next_speed_log_ms:
+        return
+    next_speed_log_ms = now + ODOM_POLL_MS
+    hal_log_speed(target_cm_s, last_measured_speed_cm_s, in_speed_zone())
 
 
 def edge_fraction():
@@ -820,6 +994,11 @@ def right_of_way_hold(now: number):
     held = now - waiting_since_ms
     if held < MIN_STOP_HOLD_MS:
         return 1
+    # Bounded patience. Every hold below this line is a yield to the partner,
+    # and a partner that has stopped transmitting mid-transaction would
+    # otherwise keep this cop parked in the junction for the rest of the run.
+    if held >= MAX_YIELD_MS:
+        return 0
     if now - partner_last_ms > RADIO_STALE_MS:
         # A one-cop test has no partner to wait for. Once a partner has ever
         # been heard, however, radio silence is not permission to enter.
@@ -887,16 +1066,26 @@ def outer_gap_cm(now: number):
 
 
 def desired_speed_cm_s(now: number):
-    # The actual classroom mat has no speed signs, so its graph edges are the
-    # instructor-defined M4 markers: 14 cm/s on the outer rim and 8 cm/s on
-    # every inner spoke. Learned IDs 2/3 can optionally override those zones.
+    # Everything below this point can only ever LOWER the target, so the
+    # slowest of the posted limit, the stop-sign braking profile and the gap
+    # controller wins. Nothing here can make the car exceed the posted limit.
+    #
+    # The base limit is the map zone: 14 cm/s on the outer rim, 8 cm/s on the
+    # inner spokes. M4's posted sign multiplies whichever applies.
     target = NORMAL_LIMIT_CM_S
     if current_de >= 8:
         target = SLOW_LIMIT_CM_S
-    if speed_marker_seen == 1:
-        target = posted_limit_cm_s
+    if speed_zone_until_ms >= 0:
+        target = target * SPEED_ZONE_LAMBDA
+        if target < SPEED_ZONE_MIN_CM_S:
+            target = SPEED_ZONE_MIN_CM_S
 
     if waiting_since_ms >= 0:
+        return 0
+
+    # Safety net on every track, including the inner spokes, where the gap
+    # controller below does not run. Should never fire during a healthy run.
+    if distance_ahead_cm <= ESTOP_CM:
         return 0
 
     # M3: use measured camera distance and current encoder speed to begin
@@ -912,7 +1101,18 @@ def desired_speed_cm_s(now: number):
             if target > STOP_APPROACH_CM_S:
                 target = STOP_APPROACH_CM_S
 
-    # M2: proportional gap control on the outer road.
+    # M2: proportional gap control on the outer road. Radio is primary -- it
+    # sees the partner around corners and through the cusps, where the
+    # ultrasonic reads nothing -- and the ultrasonic can only ever make the
+    # estimate smaller, so losing it degrades to radio-only, not to a crash.
+    #
+    # The law is centred on GAP_TARGET_CM: at exactly the target gap it
+    # commands the posted limit, which is what the car ahead is doing, so the
+    # spacing HOLDS. Inside the target it commands less and the gap opens;
+    # outside it the clamp keeps it at the posted limit and the gap closes at
+    # cruise. Convergence is monotone from both sides. The previous three-level
+    # law stopped dead at the bottom of the tolerance band instead, which
+    # produced stop-and-go rather than a held gap.
     if current_de < 8:
         gap_cm = outer_gap_cm(now)
         if distance_ahead_cm <= GAP_SENSOR_MAX_CM:
@@ -920,9 +1120,12 @@ def desired_speed_cm_s(now: number):
                 gap_cm = distance_ahead_cm
         if gap_cm <= GAP_STOP_CM:
             return 0
-        if gap_cm < GAP_TARGET_CM + GAP_TOLERANCE_CM:
-            if SLOW_LIMIT_CM_S < target:
-                target = SLOW_LIMIT_CM_S
+        if gap_cm < GAP_SENSOR_MAX_CM:
+            gap_target = target + GAP_KP_CM_S_PER_CM * (gap_cm - GAP_TARGET_CM)
+            if gap_target < target:
+                target = gap_target
+            if target < 0:
+                target = 0
     return target
 
 
@@ -973,6 +1176,7 @@ while True:
 
     drain_radio(now_ms)
     poll_camera(now_ms)
+    update_speed_zone(now_ms)
     poll_distance(now_ms)
     broadcast_state(now_ms, 0)
 
@@ -1008,6 +1212,7 @@ while True:
 
     target_speed_cm_s = desired_speed_cm_s(now_ms)
     update_speed_controller(target_speed_cm_s)
+    maybe_log_speed(now_ms, target_speed_cm_s)
     if target_speed_cm_s <= 0:
         hal_stop()
         basic.pause(20)

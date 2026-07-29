@@ -31,7 +31,7 @@ PROGRAMS = {
     "robber": ["rules.py", "policy_table.py", "policy.py",
                "proto.py", "hal.py", "drive.py", "robber_main.py"],
     "base": ["rules.py", "proto.py", "hal.py", "base_main.py"],
-    "patrol": ["patrol_main.py"],
+    "patrol": ["patrol_config.py", "patrol_main.py"],
 }
 
 RADIO_HANDLER = '''
