@@ -383,7 +383,7 @@ def main():
             "a_max": config.A_MAX,
         },
         "stop_sign": {
-            "sign_nodes": list(config.SIGN_NODES),
+            "sign_approaches": list(config.SIGN_APPROACHES),
             "line_in": config.STOP_LINE_IN,
             "slow_in": config.STOP_SLOW_IN,
             "vis_in": config.SIGN_VIS_IN,

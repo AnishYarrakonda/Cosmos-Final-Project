@@ -13,8 +13,8 @@
 #
 # THE SHOW HAS TWO MODES AND A BUTTON
 # -----------------------------------
-# SETUP until the base speaks, then PATROL -- laps alternating with circuits
-# through the hub, stopping at the red signs -- for as long as the operator
+# SETUP until the base speaks, then PATROL -- two fixed circuits through the
+# hub, stopping at the two directional red signs -- for as long as the operator
 # lets it run. The pursuit button on the base flips everyone to PURSUIT at
 # once: sirens on, signs ignored, robbers armed. The base can also HALT and
 # RESUME the whole show (freeze in place, radio stays alive) without ending it;
@@ -63,6 +63,7 @@ w_ok = [0, 0, 0, 0]
 #: units, straight off its position broadcasts. Right-of-way is decided by
 #: comparing these -- relative durations, so no two clocks ever need agreeing.
 w_wait = [0, 0, 0, 0]
+w_arrival = [0, 0, 0, 0]
 #: 1 where a robber is CAPTURED and lying in the road. A corpse never moves, so
 #: no staleness applies: once the base says a robber is out, where it is stays true.
 w_dead = [0, 0, 0, 0]
@@ -77,6 +78,12 @@ stop_sign_lockout_ms = 0
 #: The hold is timed from the moment it is STOPPED, not from the moment the sign
 #: came into view -- otherwise most of the "one second stop" is spent braking.
 stopped_at_line_ms = -1
+stopped_arrival_token = 0
+pursuit_pause_until_ms = -1
+mission_start_ms = -1
+next_husky_poll_ms = 0
+red_distance_in = BIG
+red_visible = 0
 
 
 def pick_identity():
@@ -130,7 +137,7 @@ def refresh_world():
 
 
 def drain_radio():
-    global phase, running, halted
+    global phase, running, halted, pursuit_pause_until_ms, mission_start_ms
     while True:
         m = hal_radio_recv()
         if m == -1:
@@ -152,7 +159,16 @@ def drain_radio():
             # able to drop this cop back out of the chase.
             if msg_a(m) > phase:
                 phase = msg_a(m)
+                if phase == PHASE_PATROL and mission_start_ms < 0:
+                    mission_start_ms = hal_millis()
+                if phase == PHASE_PURSUIT:
+                    pursuit_pause_until_ms = (
+                        hal_millis() + COP_PURSUIT_PAUSE_MS)
                 hal_log("cop " + str(MY_ID) + " phase=" + str(phase))
+        elif t == TYPE_WAIT:
+            rid = msg_id(m)
+            if rid != MY_ID and rid < N_ROBOTS:
+                w_arrival[rid] = msg_wait_arrival(m)
         elif t == TYPE_CAPTURED:
             rid = msg_a(m)
             if rid < N_ROBOTS:
@@ -178,8 +194,10 @@ def maybe_broadcast():
         last_bcast_ms = now
         tok = 0
         if stopped_at_line_ms >= 0:
-            tok = wait_token(now - stopped_at_line_ms)
+            tok = 1
         hal_radio_send(pack_state(MY_ID, my_de, my_frac, 1, tok))
+        if stopped_at_line_ms >= 0:
+            hal_radio_send(pack_wait_arrival(MY_ID, stopped_arrival_token))
 
 
 def show_phase_colour():
@@ -187,6 +205,20 @@ def show_phase_colour():
         hal_set_rgb(0, 0, 255)      # blue lights: pursuing
     else:
         hal_set_rgb(0, 255, 0)      # green: routine patrol
+
+
+def poll_stop_camera(now: number):
+    global next_husky_poll_ms, red_distance_in, red_visible
+    if now < next_husky_poll_ms:
+        return
+    next_husky_poll_ms = now + HUSKY_POLL_MS
+    width = hal_poll_red_width()
+    if width >= SIGN_MIN_WIDTH_PX:
+        red_visible = 1
+        red_distance_in = SIGN_CAL_K / width
+    else:
+        red_visible = 0
+        red_distance_in = BIG
 
 
 # ---------------------------------------------------------------- boot
@@ -273,7 +305,21 @@ while True:
         hal_pause(50)
         continue
 
+    # Pursuit head start. The cop freezes exactly where the button found it,
+    # but position broadcasts above stay live while the robbers leave the bank.
+    if (phase == PHASE_PURSUIT
+            and now < pursuit_pause_until_ms):
+        set_cmd_speed(SPD_STOP)
+        hal_stop()
+        hal_set_rgb(0, 0, 255)
+        hal_pause(20)
+        continue
+
     dist_cm = hal_read_distance_cm()
+
+    if (phase == PHASE_PATROL and SIGN_ON_DE[my_de] == 1
+            and now > stop_sign_lockout_ms):
+        poll_stop_camera(now)
 
     # ---- 4. emergency stop ---------------------------------------------
     if dist_cm > 0 and dist_cm < ESTOP_DIST_CM:
@@ -293,13 +339,21 @@ while True:
     #
     # During PURSUIT this whole rung is skipped: sirens. The lockout stops the
     # sign just crossed re-arming as the robot pulls away from it.
-    if phase == PHASE_PATROL and now > stop_sign_lockout_ms and at_sign_line(my_de, my_frac) == 1:
+    stop_line_reached = at_sign_line(my_de, my_frac)
+    if red_visible == 1 and red_distance_in <= STOP_LINE_IN:
+        stop_line_reached = 1
+    if (phase == PHASE_PATROL and now > stop_sign_lockout_ms
+            and stop_line_reached == 1):
         if stopped_at_line_ms < 0:
             set_cmd_speed(SPD_STOP)
             hal_stop()
             stopped_at_line_ms = now
+            stopped_arrival_token = int(
+                (now - mission_start_ms) / ARRIVAL_TOKEN_MS)
         held = now - stopped_at_line_ms
-        if right_of_way_hold(MY_ID, w_de, w_frac, w_ok, w_wait, held) == 1:
+        if right_of_way_hold_fixed(
+                MY_ID, w_de, w_frac, w_ok, w_wait, w_arrival,
+                held, stopped_arrival_token) == 1:
             set_cmd_speed(SPD_STOP)
             hal_stop()
             hal_set_rgb(255, 255, 0)
@@ -314,9 +368,9 @@ while True:
     # Amber lights say "sign seen". When the block-width API is captured this is
     # also where width -> distance will refine the braking point (SIGN_CAL_K).
     if phase == PHASE_PATROL and now > stop_sign_lockout_ms:
-        if SIGN_AT_NODE[DE_HEAD[my_de]] == 1:
+        if SIGN_ON_DE[my_de] == 1:
             if dist_to_next_node(my_de, my_frac) <= SIGN_VIS_IN:
-                if hal_red_in_view():
+                if red_visible == 1:
                     hal_set_rgb(255, 255, 0)
 
     # ---- 6. blocked lane ------------------------------------------------
@@ -361,14 +415,23 @@ while True:
 
     # ---- 7. drive --------------------------------------------------------
     target = choose_target(w_de, w_frac, w_ok)
-    set_cmd_speed(cop_speed(MY_ID, w_de, w_frac, w_ok, w_dead, target, phase))
+    set_cmd_speed(policy_cop_speed(
+        MY_ID, w_de, w_frac, w_ok, w_dead, target, phase))
+    if phase == PHASE_PATROL and my_de < 8:
+        if dist_cm > 0 and dist_cm <= GAP_HOLD_IN * 2.54:
+            set_cmd_speed(SPD_STOP)
+        elif dist_cm > 0 and dist_cm < GAP_SLOW_IN * 2.54:
+            if cmd_speed_idx > SPD_SLOW:
+                set_cmd_speed(SPD_SLOW)
     # Approach shaping for a signed junction: FAST -> CRUISE -> SLOW so the
     # stop at the line is a stop and not a skid. Position-based; the camera
     # ranging refines it once calibrated.
     if phase == PHASE_PATROL and now > stop_sign_lockout_ms:
         sdist = BIG
-        if SIGN_AT_NODE[DE_HEAD[my_de]] == 1:
+        if SIGN_ON_DE[my_de] == 1:
             sdist = dist_to_next_node(my_de, my_frac)
+            if red_visible == 1 and red_distance_in < sdist:
+                sdist = red_distance_in
         cap = sign_speed_cap(phase, sdist)
         if cap != -1 and cap < cmd_speed_idx:
             set_cmd_speed(cap)
@@ -379,8 +442,14 @@ while True:
         # at the COMMANDED speed, and a crawl the estimate does not know about
         # is a robot that thinks it is a road ahead of where it is.
         set_cmd_speed(SPD_SLOW)
-        hal_show_string("?")
-    speed_pct = SPEED_PCT[cmd_speed_idx]
+        # Do not scroll "?" here: show_string blocks the control loop while
+        # the character animates, exactly when steering needs its fastest
+        # updates. The serial position log still exposes the lost estimate.
+    if cmd_speed_idx == SPD_STOP:
+        hal_stop()
+        hal_pause(20)
+        continue
+    speed_pct = speed_pct_for_command()
 
     line_vals = hal_read_line()
     if at_junction(line_vals):
@@ -388,7 +457,8 @@ while True:
         # pause was here and the turn itself was never executed, so a cop that
         # decided to turn in at the intersection drove straight past it while
         # broadcasting a position on the spoke.
-        pending_turn = cop_turn(MY_ID, w_de, w_frac, w_ok, w_dead, target, phase, bars)
+        pending_turn = policy_cop_turn(
+            MY_ID, w_de, w_frac, w_ok, w_dead, target, phase, bars)
         take_junction(pending_turn)
         hal_motors(speed_pct, speed_pct)
         show_phase_colour()

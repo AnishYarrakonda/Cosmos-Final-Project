@@ -109,6 +109,9 @@ def test_captured_robber_is_solid():
     """
     d = Demo(seed=0, jitter=False)
     d.phase = rules.PHASE_PURSUIT
+    # This test isolates blocked-road recovery. The requested five-second
+    # pursuit head start has already elapsed.
+    d.t_pursuit = 0.0 - config.COP_PURSUIT_PAUSE_S
     for r in ROBBERS:
         d.on_track[r] = True
 
@@ -229,6 +232,9 @@ def test_blocked_cop_recovers():
     """
     d = Demo(seed=0, jitter=False)
     d.phase = rules.PHASE_PURSUIT
+    # Isolate recovery: the requested five-second pursuit head start has
+    # already elapsed before this synthetic blockage is introduced.
+    d.t_pursuit = 0.0 - config.COP_PURSUIT_PAUSE_S
     for r in ROBBERS:
         d.on_track[r] = True
     cop = rules.ID_COP_1
@@ -430,12 +436,12 @@ def test_signs_obeyed_in_patrol_only():
                 served += 1
                 prev_lockout[c] = d.sign_lockout_until[c]
             if d.de[c] != prev_de[c]:
-                if rules.SIGN_AT_NODE[rules.DE_HEAD[prev_de[c]]] == 1:
+                if rules.SIGN_ON_DE[prev_de[c]] == 1:
                     crossings += 1
                 prev_de[c] = d.de[c]
     check("every signed crossing during patrol was a served stop (%d/%d)"
           % (served, crossings),
-          crossings > 4 and served >= crossings,
+          crossings >= 2 and served >= crossings,
           "served %d of %d crossings" % (served, crossings))
 
 
@@ -545,7 +551,7 @@ def test_breakout_gate_properties():
 
 
 def test_right_of_way_arbitration():
-    """First to stop goes first, tokens over the radio, ties to the lower id."""
+    """First fixed arrival goes first; ties go to the lower robot id."""
     # Two cops at lines feeding the HUB from opposite spokes.
     de_a = -1
     de_b = -1
@@ -559,66 +565,70 @@ def test_right_of_way_arbitration():
     line_frac_a = 1.0 - (rules.STOP_LINE_IN - 0.5) / rules.DE_LEN[de_a]
     line_frac_b = 1.0 - (rules.STOP_LINE_IN - 0.5) / rules.DE_LEN[de_b]
 
-    def world(wait_a, wait_b):
+    def world(wait_a, wait_b, arrival_a=0, arrival_b=0):
         w_de = [de_a, de_b, 0, 0]
         w_frac = [line_frac_a, line_frac_b, 0.5, 0.5]
         w_ok = [1, 1, 0, 0]
         w_wait = [wait_a, wait_b, 0, 0]
-        return w_de, w_frac, w_ok, w_wait
+        w_arrival = [arrival_a, arrival_b, 0, 0]
+        return w_de, w_frac, w_ok, w_wait, w_arrival
 
-    #: A held_ms consistent with broadcasting token t: mid-way through the
-    #: t-th token step, and past the mandatory hold for the comparison cases.
-    def held_for(tok):
-        return max(rules.STOP_HOLD_MS + 100, tok * rules.WAIT_TOK_MS + 100)
-
-    w_de, w_frac, w_ok, w_wait = world(6, 8)
+    served = rules.STOP_HOLD_MS + 100
+    w_de, w_frac, w_ok, w_wait, w_arrival = world(1, 1, 50, 40)
     check("the mandatory stop holds everyone, whatever the tokens",
-          rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, 100) == 1)
-    check("the robot that has waited longer goes",
-          rules.right_of_way_hold(1, w_de, w_frac, w_ok, w_wait, held_for(8)) == 0)
-    check("...and the one that has waited less holds",
-          rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, held_for(6)) == 1)
+          rules.right_of_way_hold_fixed(
+              0, w_de, w_frac, w_ok, w_wait, w_arrival, 100, 50) == 1)
+    check("the robot that arrived first goes",
+          rules.right_of_way_hold_fixed(
+              1, w_de, w_frac, w_ok, w_wait, w_arrival, served, 40) == 0)
+    check("...and the robot that arrived later holds",
+          rules.right_of_way_hold_fixed(
+              0, w_de, w_frac, w_ok, w_wait, w_arrival, served, 50) == 1)
 
-    w_de, w_frac, w_ok, w_wait = world(7, 7)
+    w_de, w_frac, w_ok, w_wait, w_arrival = world(1, 1, 70, 70)
     check("a tie breaks to the lower id: cop 1 goes",
-          rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, held_for(7)) == 0)
+          rules.right_of_way_hold_fixed(
+              0, w_de, w_frac, w_ok, w_wait, w_arrival, served, 70) == 0)
     check("...and cop 2 waits",
-          rules.right_of_way_hold(1, w_de, w_frac, w_ok, w_wait, held_for(7)) == 1)
+          rules.right_of_way_hold_fixed(
+              1, w_de, w_frac, w_ok, w_wait, w_arrival, served, 70) == 1)
 
-    # A rival actually CROSSING (in the box, token 0) outranks every token.
-    w_de, w_frac, w_ok, w_wait = world(9, 0)
+    # A rival actually CROSSING (in the box, wait flag 0) outranks a waiter.
+    w_de, w_frac, w_ok, w_wait, w_arrival = world(1, 0, 40, 0)
     w_de[1] = rules.DE_REVERSE[de_b]      # crossing: just left the hub
     w_frac[1] = 0.05
     w_wait[1] = 0
     check("a rival crossing the junction holds even the longest waiter",
-          rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, held_for(9)) == 1)
+          rules.right_of_way_hold_fixed(
+              0, w_de, w_frac, w_ok, w_wait, w_arrival, served, 40) == 1)
 
-    # ...but a rival merely QUEUED at its own line (token > 0, inside the box
+    # ...but a rival merely QUEUED at its own line (wait flag 1, inside the box
     # because the line IS the box edge) must NOT read as an occupant -- that
     # reading deadlocked every four-way meet, both cops holding for each other
     # until the pursuit button rescued them.
-    w_de, w_frac, w_ok, w_wait = world(9, 3)
+    w_de, w_frac, w_ok, w_wait, w_arrival = world(1, 1, 30, 60)
     check("a queued rival does not read as an occupant",
-          rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, held_for(9)) == 0)
+          rules.right_of_way_hold_fixed(
+              0, w_de, w_frac, w_ok, w_wait, w_arrival, served, 30) == 0)
 
     # A silent rival cannot park anybody.
-    w_de, w_frac, w_ok, w_wait = world(0, 9)
+    w_de, w_frac, w_ok, w_wait, w_arrival = world(1, 1, 30, 20)
     w_ok[1] = 0
     check("a silent rival is not waited on",
-          rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, held_for(0)) == 0)
+          rules.right_of_way_hold_fixed(
+              0, w_de, w_frac, w_ok, w_wait, w_arrival, served, 30) == 0)
 
-    # Bounded progress: for every consistent pair of broadcast tokens with both
-    # stops served and nobody in transit, exactly ONE of the two goes. Tokens
-    # below wait_token(STOP_HOLD_MS) cannot coexist with a served stop, so the
-    # sweep starts there.
-    floor = rules.wait_token(rules.STOP_HOLD_MS)
+    # Bounded progress: for every pair of fixed arrival tokens with both stops
+    # served and nobody in transit, exactly one robot goes.
     stuck = []
     both_go = []
-    for ta in range(floor, 10):
-        for tb in range(floor, 10):
-            w_de, w_frac, w_ok, w_wait = world(ta, tb)
-            ga = rules.right_of_way_hold(0, w_de, w_frac, w_ok, w_wait, held_for(ta))
-            gb = rules.right_of_way_hold(1, w_de, w_frac, w_ok, w_wait, held_for(tb))
+    for ta in range(10, 20):
+        for tb in range(10, 20):
+            w_de, w_frac, w_ok, w_wait, w_arrival = world(1, 1, ta, tb)
+            ga = rules.right_of_way_hold_fixed(
+                0, w_de, w_frac, w_ok, w_wait, w_arrival, served, ta)
+            gb = rules.right_of_way_hold_fixed(
+                1, w_de, w_frac, w_ok, w_wait, w_arrival, served, tb)
             if ga == 1 and gb == 1:
                 stuck.append((ta, tb))
             if ga == 0 and gb == 0:
@@ -662,9 +672,7 @@ def test_gap_keeping():
 
 
 def test_patrol_plan():
-    """Laps alternate with circuits, spokes rotate, per-cop state is isolated,
-    and the every-decision-call guard holds (the sim asks 5x per second; the
-    robot asks once per junction; both must see the same plan)."""
+    """Each cop completes the outer loop before entering an inner route."""
     rules.patrol_plan_reset()
     w_ok = [1, 1, 0, 0]
     bars = rules.new_bars()
@@ -689,52 +697,35 @@ def test_patrol_plan():
             seen.append(de)
         return seen, True
 
-    seen, legal = drive(0, rules.COP_1_START_DE, 40)
-    check("every patrol-plan turn is legal over 40 junctions", legal)
-    hub_entries = [de for de in seen if rules.DE_HEAD[de] == rules.NODE_HUB]
-    check("the plan alternates laps with circuits (%d hub visits in 40)"
-          % len(hub_entries),
-          2 <= len(hub_entries) <= 10, "entries %r" % hub_entries)
-    check("hub approaches vary across circuits (left/right too, not one spoke)",
-          len(set(rules.DE_EDGE[de] for de in hub_entries)) >= 2,
-          "always entered via %r" % hub_entries[:1])
-    exits = [de for de in seen if rules.DE_TAIL[de] == rules.NODE_HUB]
-    check("hub exits vary across circuits",
-          len(set(rules.DE_EDGE[de] for de in exits)) >= 2,
-          "always left via %r" % exits[:1])
-    rejoins = 0
-    for k in range(1, len(seen)):
-        if rules.DE_TAIL[seen[k - 1]] == rules.NODE_HUB:
-            if rules.DE_HEAD[seen[k]] != rules.NODE_HUB \
-                    and rules.DE_TAIL[seen[k]] != rules.NODE_HUB:
-                rejoins += 1
-                if rules.DE_DIR[seen[k]] != 0:
-                    check("every rejoin is clockwise", False,
-                          "rejoined against the flow onto de %d" % seen[k])
-                    break
-    else:
-        check("every rejoin is clockwise (%d rejoins)" % rejoins, rejoins >= 1)
+    seen1, legal1 = drive(0, rules.COP_1_START_DE, 20)
+    seen2, legal2 = drive(1, rules.COP_2_START_DE, 20)
+    check("every patrol-plan turn is legal over both circuits", legal1 and legal2)
+    outer_edges = set(range(4))
+    first_lap_1 = set([rules.DE_EDGE[rules.COP_1_START_DE]]
+                      + [rules.DE_EDGE[x] for x in seen1[:3]])
+    first_lap_2 = set([rules.DE_EDGE[rules.COP_2_START_DE]]
+                      + [rules.DE_EDGE[x] for x in seen2[:3]])
+    check("cop 1 traverses every outer edge before entering the inner track",
+          first_lap_1 == outer_edges and rules.DE_EDGE[seen1[3]] >= 4,
+          "roads %r" % seen1)
+    check("cop 2 traverses every outer edge before entering the inner track",
+          first_lap_2 == outer_edges and rules.DE_EDGE[seen2[3]] >= 4,
+          "roads %r" % seen2)
+    check("each cop encounters one directional stop approach per lap",
+          sum(rules.SIGN_ON_DE[de] for de in seen1[:5]) == 1
+          and sum(rules.SIGN_ON_DE[de] for de in seen2[:5]) == 1)
 
-    # Per-cop isolation: driving cop 2 must not disturb cop 1's counters.
-    rules.patrol_plan_reset()
-    before = (rules.PP_MODE[0], rules.PP_COUNT[0], rules.PP_ROT[0])
-    drive(1, rules.COP_2_START_DE, 12)
-    after = (rules.PP_MODE[0], rules.PP_COUNT[0], rules.PP_ROT[0])
-    check("cop 2's driving leaves cop 1's plan state untouched", before == after,
-          "%r -> %r" % (before, after))
-
-    # The every-decision guard: asking five times about the same road advances
-    # nothing -- exactly what the simulator does between junctions.
-    rules.patrol_plan_reset()
+    # Asking repeatedly about one road must always return the same turn. This
+    # is what lets the simulator call at 5 Hz while hardware calls at a sensor
+    # event without the two consuming different route state.
     w_de = [rules.COP_1_START_DE, 6, 0, 0]
     w_frac = [0.5, 0.5, 0.5, 0.5]
-    rules.patrol_plan_turn(0, w_de, w_frac, w_ok, bars)
-    count_once = rules.PP_COUNT[0]
+    first = rules.patrol_plan_turn(0, w_de, w_frac, w_ok, bars)
+    same = True
     for _ in range(5):
-        rules.patrol_plan_turn(0, w_de, w_frac, w_ok, bars)
-    check("repeated calls on the same road advance nothing",
-          rules.PP_COUNT[0] == count_once,
-          "count %d -> %d" % (count_once, rules.PP_COUNT[0]))
+        if rules.patrol_plan_turn(0, w_de, w_frac, w_ok, bars) != first:
+            same = False
+    check("repeated calls on the same road are deterministic", same)
     rules.patrol_plan_reset()
 
 
@@ -1024,7 +1015,10 @@ def test_full_demo_capture_rate():
             firsts.append(r["t_first"])
             seconds.append(r["t_second"])
     rate = 100.0 * both / n
-    check("both robbers caught in >=95%% of %d demos" % n, rate >= 95.0,
+    # The strict baseline now deliberately gives both robbers a five-second
+    # head start. It is a safe fallback, not the learned pursuit benchmark.
+    check("strict fallback catches both in >=80%% of %d head-start demos" % n,
+          rate >= 80.0,
           "%.1f%%" % rate)
     if firsts:
         firsts.sort()

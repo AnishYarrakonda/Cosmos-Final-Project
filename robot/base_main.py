@@ -17,9 +17,8 @@
 # No robot ever declares its own capture. That is the point of centralising it:
 # a robber cannot think it is free while a cop thinks it is caught.
 #
-# The PURSUIT press ARMS the robbers rather than launching them -- they pick
-# their own moment via rules.robber_breakout, so pressing at a "bad" time is
-# safe. Press it when the show has patrolled long enough.
+# The PURSUIT press launches the robbers immediately and starts a five-second
+# cop head start hold. Press it when the show has patrolled long enough.
 #
 # OPERATING IT
 #   1. place all four robots, set their ids, press B on each
@@ -233,9 +232,8 @@ while True:
     # ---- the alarm: A arms the robbers and starts the pursuit ------------
     # Nothing else ends the patrol. The cops lap and circuit for as long as the
     # operator wants; when A is pressed everyone is told PURSUIT at once. The
-    # robbers arm and pick their own moment (rules.robber_breakout) -- the
-    # button no longer launches them into whatever happens to be driving past
-    # the bank, which is exactly how the old release kept dying.
+    # robbers immediately acquire the bank road while both cops hold for five
+    # seconds. The same PURSUIT phase packet triggers both sides.
     if phase == PHASE_PATROL:
         if hal_button_a():
             while hal_button_a():

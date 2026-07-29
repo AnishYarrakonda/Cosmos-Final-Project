@@ -1,10 +1,10 @@
 # Pursuit City
 
-Two cop robots chase two robber robots around a taped city mat. The cops drive one full
-lap of the outer loop, turn in at their own junction, and queue at the four-way stop in the
-middle — one crosses, then the other. Only once all of that is done and they are back out
-on the loop do the robbers break out of the bank, and then only when the nearest patrol car
-is far enough away and driving off. Then the chase, and the robbers go down one at a time.
+Two cop robots chase two robber robots around a taped city mat. During patrol each cop
+completes the full outer loop, periodically traverses the inner roads, follows the white
+road, regulates its gap, and obeys the two opposing stop signs. When the operator starts
+pursuit, both cops freeze for five seconds while both robbers immediately drive off the
+bank, acquire the white road, pivot 90 degrees, and begin their pursuit policy.
 
 Two halves:
 
@@ -13,12 +13,13 @@ Two halves:
 
 ## The one structural idea
 
-**`robot/rules.py` is the only decision logic that exists, and the simulator imports it.**
+**Policy is separate from robot skills, and the simulator runs the same policy adapter.**
 
-It is written in the restricted MakeCode dialect so it can be pasted onto a micro:bit, and
-that dialect is also valid CPython, so `sim/env.py` imports the very same file and measures
-it. There is no transliteration step between "what we tested" and "what we flashed", which
-means the simulator cannot be right about a policy the robot does not actually run.
+`robot/rules.py` contains the deterministic fallback policy. `robot/policy.py` is the
+stable adapter, and `robot/policy_table.py` is the only pursuit-policy data that a future
+RL exporter replaces. A learned action chooses a junction turn and requested speed.
+Line following, physical turns, odometry, bank acquisition, radio, traffic rules,
+collision avoidance, and capture stay outside the learned table.
 
 Everything else follows from that:
 
@@ -27,9 +28,11 @@ config/mat_config.json     every physical and tuning number, once
         |
         v  sim/gen_rules.py bakes the topology in as flat literals
 robot/rules.py             THE decision logic  (MakeCode dialect, valid CPython)
+robot/policy_table.py      replaceable strict/learned pursuit table
+robot/policy.py            safe adapter; illegal/missing actions fall back to rules
     |                                    |
     v                                    v
-sim/env.py  measures it            robot/build.py  concatenates it
+sim/policy_runtime.py + env.py      robot/build.py  concatenates it
 sim/measure.py  reports            -> robot/build/{cop,robber,base}.py
 ```
 
@@ -97,8 +100,8 @@ python3 robot/test_robot.py   # static gate on the built programs
 python3 sim/visualize.py      # plots/pursuit_demo.gif, at real speed
 ```
 
-`sim/` is stdlib + numpy + matplotlib. No RL library, no ML framework, nothing to install
-beyond those.
+The checked-in configuration currently uses `POLICY_STRICT` for both teams. There is no
+trained RL table in the robot builds and no on-robot training.
 
 ## The five micro:bits
 
@@ -119,8 +122,10 @@ for the rest of the demo.
    robbers against the bank building, noses pointing at the line.
 2. Set each robot's identity (A cycles, B confirms). The base display counts them in — wait
    for 4.
-3. Press A on the base station.
-4. A+B on any unit stops everything.
+3. Press A on the base station to start patrol.
+4. Press A again to start pursuit: cops hold five seconds and robbers immediately acquire
+   the road.
+5. A+B on any unit stops everything.
 
 Timeline, driven by **events** rather than a clock (with a timeout behind each, so a
 missed junction cannot hang the demo):

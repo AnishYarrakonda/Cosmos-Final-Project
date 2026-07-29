@@ -13,15 +13,11 @@
 # on a single-lane line-follow track are a wall, and in simulation the patrol
 # cops drove straight into them.
 #
-# THE BUTTON ARMS; THE ROBBER PICKS THE MOMENT.
-# The PURSUIT broadcast is a person pressing the button on the base. It does
-# NOT launch the robbers -- when it did, the moment it fired kept having a
-# patrol car about 9 in from the bank, and the first robber out was arrested
-# within seconds, every run. An armed robber watches the radio and leaves when
-# the bank's own road has real usable space down it (rules.robber_breakout),
-# or when patience runs out so the show cannot stall. Both robbers run the
-# same test about the same building on the same broadcasts, so they leave
-# together, the way the bank job is supposed to look.
+# THE PURSUIT BUTTON LAUNCHES BOTH ROBBERS.
+# Cops hold in place for five seconds. During that head start each robber
+# drives forward from the bank until its sensors find the physical white road,
+# centres its axle over the road, pivots 90 degrees, and only then announces an
+# on-track position and begins the selected strict/table pursuit policy.
 #
 # Stop signs: the robber does NOT obey them, and has no camera. It is only ever
 # on the road during PURSUIT and a getaway car does not queue at a four-way stop.
@@ -39,6 +35,7 @@ running = 1
 halted = 0
 halt_started_ms = -1
 on_track = 0
+bank_launch_failed = 0
 captured = 0
 
 #: -1 until the pursuit broadcast arms this robber; then the arming time, so
@@ -180,10 +177,13 @@ def leave_the_bank(exit_de: number):
     The driving half, including the 90 degree pivot that actually points the car
     down the road, is join_from_bank in drive.py.
     """
-    global on_track
+    global on_track, bank_launch_failed
     hal_set_rgb(255, 255, 0)
-    join_from_bank(exit_de)
-    on_track = 1
+    if join_from_bank(exit_de) == 1:
+        on_track = 1
+    else:
+        bank_launch_failed = 1
+        hal_show_fail()
 
 
 # ---------------------------------------------------------------- boot
@@ -272,18 +272,15 @@ while True:
         set_cmd_speed(SPD_STOP)
         hal_stop()
         hal_set_rgb(255, 255, 0)
+        if bank_launch_failed == 1:
+            hal_show_fail()
+            hal_pause(50)
+            continue
         refresh_world()
         if phase == PHASE_PURSUIT:
             if armed_since_ms < 0:
                 armed_since_ms = now
-            if robber_breakout_clear(w_de, w_frac, w_ok) == 1:
-                clear_streak = clear_streak + 1
-            else:
-                clear_streak = 0
-            if robber_breakout(clear_streak, now - armed_since_ms) == 1:
-                leave_the_bank(robber_exit_de(MY_ID, w_de, w_frac, w_ok))
-            else:
-                hal_pause(200)
+            leave_the_bank(robber_exit_de(MY_ID, w_de, w_frac, w_ok))
         else:
             if phase == PHASE_SETUP and now - last_hello_ms >= 1000:
                 # Re-offer the HELLO until the base is heard from. A one-shot
@@ -348,17 +345,23 @@ while True:
     # run through a road with a wrecked robot lying in it.
     set_open_roads(corpse_bars(w_de, w_frac, w_dead))
 
-    set_cmd_speed(robber_speed(MY_ID, w_de, w_frac, w_ok, w_dead, phase))
+    set_cmd_speed(policy_robber_speed(
+        MY_ID, w_de, w_frac, w_ok, w_dead, phase))
     if is_lost == 1:
         set_cmd_speed(SPD_SLOW)
-        hal_show_string("?")
-    speed_pct = SPEED_PCT[cmd_speed_idx]
+        # Keep the steering loop live; scrolling a "?" blocks sensor updates.
+    if cmd_speed_idx == SPD_STOP:
+        hal_stop()
+        hal_pause(20)
+        continue
+    speed_pct = speed_pct_for_command()
 
     line_vals = hal_read_line()
     if at_junction(line_vals):
         # take_junction does the settle AND the pivot. It used to do neither --
         # the pause was here and the turn was never executed at all.
-        pending_turn = robber_turn(MY_ID, w_de, w_frac, w_ok, w_dead, phase, bars)
+        pending_turn = policy_robber_turn(
+            MY_ID, w_de, w_frac, w_ok, w_dead, phase, bars)
         take_junction(pending_turn)
         hal_motors(speed_pct, speed_pct)
         hal_set_rgb(255, 0, 255)

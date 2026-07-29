@@ -1,7 +1,7 @@
 # ============================================================================
 # robber.py -- GENERATED. Do not edit; edit the sources and re-run robot/build.py.
 #
-# Built from: rules.py, proto.py, hal.py, drive.py, robber_main.py
+# Built from: rules.py, policy_table.py, policy.py, proto.py, hal.py, drive.py, robber_main.py
 #
 # Paste this entire file into the MakeCode Python view. Add both extensions BY
 # URL first (searching for "Maqueen Plus V3" finds nothing -- DFRobot folded V3
@@ -98,13 +98,13 @@ N_ROBOTS = 4
 
 # Edge lengths in inches, indexed by EDGE id (not directed edge).
 EDGE_LEN = [
-    28.8250, 28.8250, 28.8250, 28.8250, 12.0000, 12.0000, 18.5500, 18.5500,
+    28.8250, 28.8250, 28.8250, 28.8250, 18.5500, 18.5500, 12.0000, 12.0000,
 ]
 
 # DE_LEN[de] -- same lengths keyed by directed edge, so no shifting at runtime.
 DE_LEN = [
     28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250,
-    12.0000, 12.0000, 12.0000, 12.0000, 18.5500, 18.5500, 18.5500, 18.5500,
+    18.5500, 18.5500, 18.5500, 18.5500, 12.0000, 12.0000, 12.0000, 12.0000,
 ]
 
 # TRANSITION_FLAT[de * 4 + turn] -> resulting directed edge, or -1 if no road.
@@ -143,9 +143,9 @@ DE_REVERSE = [
 # inches, from Floyd-Warshall over the 5 nodes. This is what makes a geodesic
 # distance computable on a micro:bit with no graph search at runtime.
 NODE_DIST_FLAT = [
-    0.0000, 28.8250, 24.0000, 28.8250, 12.0000, 28.8250, 0.0000, 28.8250,
-    37.1000, 18.5500, 24.0000, 28.8250, 0.0000, 28.8250, 12.0000, 28.8250,
-    37.1000, 28.8250, 0.0000, 18.5500, 12.0000, 18.5500, 12.0000, 18.5500,
+    0.0000, 28.8250, 37.1000, 28.8250, 18.5500, 28.8250, 0.0000, 28.8250,
+    24.0000, 12.0000, 37.1000, 28.8250, 0.0000, 28.8250, 18.5500, 28.8250,
+    24.0000, 28.8250, 0.0000, 12.0000, 18.5500, 12.0000, 18.5500, 12.0000,
     0.0000,
 ]
 
@@ -164,12 +164,12 @@ PATROL_TURN = [
 
 # Commandable speeds in inches/second, indexed by SPD_*.
 SPEEDS = [
-    0.0000, 3.9000, 7.1000, 9.8000,
+    0.0000, 3.1500, 5.5100, 7.8700,
 ]
 # Motor percentages that produce those speeds. UNCALIBRATED -- measure and set.
 SPEED_PCT = [0, 30, 55, 90]
 
-CAPTURE_RADIUS_IN = 18.0000
+CAPTURE_RADIUS_IN = 12.0000
 # A captured robber CLOSES its road. This is the berth given to the wreck.
 CORPSE_CLEAR_IN = 6.5000
 # Body clearance, mirrored here so corpse_bars can ask whether a wreck is
@@ -178,29 +178,30 @@ COLLISION_DIST_IN = 7.0822
 CAPTURE_HOLD_MS = 500
 COPS_REQUIRED_FOR_CAPTURE = 2
 
-# The patrol plan: full outer laps (one lap = this many rim junctions, derived
-# from the topology) alternating with circuits through the hub. Cop 2's FIRST
-# circuit comes after the offset instead of a full lap, staggering the pair so
-# the four-way stop actually gets two vehicles at it.
+# Patrol route metadata retained for config/report compatibility.
 PATROL_LAP_JUNCTIONS = 4
 PATROL_OFFSET_JUNCTIONS = 4
+COP_PURSUIT_PAUSE_MS = 5000
 
-# Stop signs. The ONLY thing the HuskyLens is used for. SIGN_AT_NODE[node] = 1
-# when a physical sign stands at that junction -- hand-placed scenery, edit
-# config -> stop_sign -> SIGN_NODES to match the mat, then re-run gen_rules.
-SIGN_AT_NODE = [1, 1, 1, 1, 1]
+# Stop signs are directional approaches. SIGN_ON_DE[de] = 1 only when the
+# robot is travelling toward a sign that faces it. SIGN_AT_NODE is derived
+# for junction occupancy/queue handling; it does NOT make every approach stop.
+SIGN_ON_DE = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0]
+SIGN_AT_NODE = [0, 0, 0, 0, 1]
 STOP_LINE_IN = 8.0000
 STOP_SLOW_IN = 9.8400
 SIGN_VIS_IN = 14.0000
-STOP_HOLD_MS = 1000
+STOP_HOLD_MS = 2000
 STOP_CLEAR_IN = 8.0000
 # Right-of-way: first to stop goes first, compared as wait tokens in the
 # position broadcasts. Relative durations, so no shared clock is needed.
-WAIT_TOK_MS = 200
+WAIT_TOK_MS = 250
+ARRIVAL_TOKEN_MS = 100
+ARRIVAL_TIE_TOKENS = 3
 
 # Patrol gap keeping, radio positions only. Follower stops, head-on slows.
-GAP_SLOW_IN = 18.0000
-GAP_HOLD_IN = 10.0000
+GAP_SLOW_IN = 15.7500
+GAP_HOLD_IN = 11.8100
 
 # The robbers' breakout gate: armed by the pursuit broadcast, they leave when
 # the bank exit has been clear this long, or when patience runs out. The gate
@@ -225,14 +226,14 @@ ROBBER_SCATTER_ENABLE = 1
 ROBBER_SCATTER_IN = 30.0000
 
 # Below this separation a cop eases off so it does not shunt the robber along.
-COP_EASE_IN = 14.0000
+COP_EASE_IN = 9.0000
 # Beyond this, cop 2 takes an approach road that cop 1 is not using.
 PINCER_MIN_IN = 36.0000
 # Cop separation below which cop 2 refuses cop 1's road. The symmetry breaker.
 COP_BUNCH_IN = 24.0000
 # Inches up the road ahead of the robber each cop aims. Cop 1 tails, cop 2 cuts off.
 COP_1_LEAD_IN = 0.0000
-COP_2_LEAD_IN = 26.0000
+COP_2_LEAD_IN = 14.0000
 
 # How long it takes to CHANGE DIRECTION. A differential-drive car on a single
 # line cannot round a corner: at a crossing it halts, settles, pivots in place
@@ -269,19 +270,40 @@ NUM_LINE_SENSORS = 5
 LINE_TAPE_VALUE = 0
 POS_MAX_STEP_MS = 400
 KP = 18.0000
+ANALOG_KP = 12.0000
+ANALOG_KD = 8.0000
+ANALOG_MIN_CONTRAST = 150
+WHITE_MIN = 3333
+LINE_FILTER_NEW = 0.3500
+LINE_MIN_SIGNAL = 120
+BLUE_CROSS_MS = 260
+JUNCTION_CONFIRM_FRAMES = 3
+JUNCTION_ENTRY_PCT = 25
+JUNCTION_CENTER_MS = 450
+SENSOR_TURN_PCT = 17
+SENSOR_TURN_MIN_MS = 180
+SENSOR_TURN_MAX_MS = 3000
+SENSOR_TURN_CONFIRM = 3
+BANK_SEARCH_MAX_MS = 5000
+BANK_LINE_CONFIRM_FRAMES = 3
+ODOM_POLL_MS = 250
+SPEED_KP_PCT = 1.0000
+SPEED_PCT_MIN = 15
+SPEED_PCT_MAX = 43
 ESTOP_DIST_CM = 4.00
 COLLISION_AVOID_CM = 6.00
 LOST_LINE_MS = 700
 PIVOT_RECOVERY_PCT = 35
 LOST_EDGE_FACTOR = 2.50
 # Sensor side of the stop sign. The geometry is up with STOP_LINE_IN.
-STOP_SIGN_HOLD_MS = 1000
+STOP_SIGN_HOLD_MS = 2000
 STOP_SIGN_LOCKOUT_MS = 2500
 # Camera ranging: distance in inches = SIGN_CAL_K / red block width in px.
 # UNCALIBRATED until measured on the real sign; unused until the block-width
 # API spelling is captured from the real editor.
 SIGN_CAL_K = 320.0000
 SIGN_MIN_WIDTH_PX = 5
+HUSKY_POLL_MS = 300
 RED_LEARNED_ID = 1
 HUSKYLENS_MAX_ID = 8
 REROUTE_HOLD_MS = 6000
@@ -976,134 +998,49 @@ def hub_exit_turn(me: number, my_de: number, w_de: List[number], w_frac: List[nu
 # PATROL PLAN
 # ----------------------------------------------------------------------------
 #
-# Patrol is indefinite -- it ends when a person presses the button on the base,
-# not when a lap counter says so -- and it has to LOOK like a patrol: outer
-# laps alternating with circuits through the central junction, entering and
-# leaving the hub by different spokes on successive circuits, so over a minute
-# the pair covers the whole city instead of wearing a groove in the rim.
-#
-# All state is per-cop, in flat lists indexed by `me`, because the simulator
-# imports this one module for every agent at once. Counters advance ONLY when
-# my_de has changed since the last call for that cop: the robot asks once per
-# junction but the simulator asks every 200 ms decision, and without the guard
-# the plan would burn a lap's worth of junctions per second of driving.
-
-PP_LAST_DE = [-1, -1]
-PP_MODE = [0, 0]
-PP_COUNT = [0, 0]
-PP_NEXT = [PATROL_LAP_JUNCTIONS, PATROL_OFFSET_JUNCTIONS]
-PP_ROT = [0, 2]
-
-#: Scratch for the hub-exit rotation. Fixed size: a junction has at most
-#: N_TURNS - 1 exits once the U-turn is excluded.
-PP_CAND = [-1, -1, -1]
+# Both cops must complete the entire outer loop before an inner road is legal.
+# State is indexed by cop id so this same implementation runs in the simulator
+# (both agents in one process) and in each independently flashed micro:bit.
+patrol_outer_count = [0, 0]
+patrol_last_de = [-1, -1]
+patrol_rejoining = [0, 0]
 
 
 def patrol_plan_reset():
-    """Restore the patrol plan to its power-on state. A robot gets this for
-    free at boot; the simulator runs hundreds of demos through one loaded
-    module and must call it per episode, or cop 2's early first circuit -- and
-    every rotation seed -- happens exactly once per process."""
-    PP_LAST_DE[0] = -1
-    PP_LAST_DE[1] = -1
-    PP_MODE[0] = 0
-    PP_MODE[1] = 0
-    PP_COUNT[0] = 0
-    PP_COUNT[1] = 0
-    PP_NEXT[0] = PATROL_LAP_JUNCTIONS
-    PP_NEXT[1] = PATROL_OFFSET_JUNCTIONS
-    PP_ROT[0] = 0
-    PP_ROT[1] = 2
-
-
-def hub_rotation_turn(me: number, my_de: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
-    """The hub exit for this circuit: the PP_ROT[me]-th of the legal, open,
-    unoccupied exits, advancing the rotation so the NEXT circuit leaves by a
-    different spoke. Seeded differently per cop, so the two cops work
-    different halves of the city from the first circuit.
-
-    Falls back to hub_exit_turn -- furthest-from-partner, the chase's own exit
-    rule -- when every exit is occupied or barred, which also inherits its
-    "straight beats stopping in the junction" last resort."""
-    n = 0
-    t = 0
-    while t < N_TURNS:
-        if t != TURN_UTURN:
-            out = TRANSITION_FLAT[my_de * N_TURNS + t]
-            if out != -1:
-                if turn_is_barred(out, bars) == 0:
-                    if edge_is_occupied(DE_EDGE[out], me, w_de, w_ok) == 0:
-                        PP_CAND[n] = t
-                        n = n + 1
-        t = t + 1
-    if n == 0:
-        return hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars)
-    pick = PP_CAND[PP_ROT[me] % n]
-    PP_ROT[me] = PP_ROT[me] + 1
-    if PP_ROT[me] > 8:
-        PP_ROT[me] = 0
-    return pick
+    patrol_outer_count[0] = 0
+    patrol_outer_count[1] = 0
+    patrol_last_de[0] = -1
+    patrol_last_de[1] = -1
+    patrol_rejoining[0] = 0
+    patrol_rejoining[1] = 0
 
 
 def patrol_plan_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
-    """Which way a patrolling cop turns: laps alternating with hub circuits.
-
-    Mode 0 (lap): follow the outer loop. Every NEW rim road entered counts one
-    junction crossed; at PP_NEXT[me] crossings, take the turn into the hub at
-    the next junction that has one, and switch to mode 1.
-
-    Mode 1 (circuit): on the spoke into the hub -- stop-sign rules apply on
-    the way, they live elsewhere -- then leave by the rotating exit, and on
-    the spoke out, rejoin the loop at the rim and start counting a fresh lap.
-
-    Cop 2's FIRST circuit comes early (PATROL_OFFSET_JUNCTIONS instead of a
-    full lap), which staggers the pair so both visit the hub within a lap of
-    each other without arriving as a convoy. After that both run full laps
-    between circuits.
-    """
+    """Full outer lap, one safe centre transaction, then repeat."""
     my_de = w_de[me]
-    if my_de != PP_LAST_DE[me]:
-        PP_LAST_DE[me] = my_de
-        if PP_MODE[me] == 0:
-            if DE_HEAD[my_de] != NODE_HUB:
-                if DE_TAIL[my_de] != NODE_HUB:
-                    PP_COUNT[me] = PP_COUNT[me] + 1
+    if patrol_last_de[me] == -1:
+        patrol_last_de[me] = my_de
+        if my_de < 8:
+            patrol_outer_count[me] = 1
+    elif patrol_last_de[me] != my_de:
+        patrol_last_de[me] = my_de
+        if my_de < 8:
+            if patrol_rejoining[me] == 1:
+                patrol_outer_count[me] = 1
+                patrol_rejoining[me] = 0
+            else:
+                patrol_outer_count[me] = patrol_outer_count[me] + 1
 
-    if PP_MODE[me] == 1:
-        if DE_HEAD[my_de] == NODE_HUB:
-            return hub_rotation_turn(me, my_de, w_de, w_frac, w_ok, bars)
-        if DE_TAIL[my_de] == NODE_HUB:
-            PP_MODE[me] = 0
-            PP_COUNT[me] = 0
-            PP_NEXT[me] = PATROL_LAP_JUNCTIONS
-            # Rejoin the loop CLOCKWISE (direction 0), whichever spoke this is.
-            # Both cops circulating the same way round is what keeps patrol from
-            # manufacturing head-on meetings mid-arc -- rejoining "whichever way
-            # the table likes" sent one cop against the flow after a circuit and
-            # the pair crawled into each other's bumpers on the rim.
-            t = 0
-            while t < N_TURNS:
-                if t != TURN_UTURN:
-                    out = TRANSITION_FLAT[my_de * N_TURNS + t]
-                    if out != -1:
-                        if DE_HEAD[out] != NODE_HUB:
-                            if DE_TAIL[out] != NODE_HUB:
-                                if DE_DIR[out] == 0:
-                                    if turn_is_barred(out, bars) == 0:
-                                        return t
-                t = t + 1
-            return patrol_turn_avoiding(my_de, bars)
-        # On an arc in circuit mode: the hub-bound turn fell through last
-        # junction (barred spoke, most likely). Keep looking for a way in.
-        return inbound_turn(my_de, bars)
+    if DE_HEAD[my_de] == NODE_HUB:
+        patrol_rejoining[me] = 1
+        return hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars)
 
-    if PP_COUNT[me] >= PP_NEXT[me]:
-        t = inbound_turn(my_de, bars)
-        out = turn_result(my_de, t)
-        if out != -1:
-            if DE_HEAD[out] == NODE_HUB:
-                PP_MODE[me] = 1
-        return t
+    if my_de < 8:
+        if patrol_outer_count[me] >= PATROL_LAP_JUNCTIONS:
+            return inbound_turn(my_de, bars)
+        return patrol_turn_avoiding(my_de, bars)
+
+    # Outbound centre spoke: rejoin clockwise at the rim.
     return patrol_turn_avoiding(my_de, bars)
 
 
@@ -1115,11 +1052,10 @@ def dist_to_next_node(de: number, frac: number):
 def at_sign_line(de: number, frac: number):
     """1 when this robot has reached the stop line at a SIGNED junction.
 
-    Signs live at junctions, listed per node in SIGN_AT_NODE (baked from
-    config -> signs). A road heading into an unsigned junction never has a
-    line to stop at, however close the junction is.
+    Signs face particular incoming roads. A robot on any other approach passes
+    the same junction freely.
     """
-    if SIGN_AT_NODE[DE_HEAD[de]] == 0:
+    if SIGN_ON_DE[de] == 0:
         return 0
     if dist_to_next_node(de, frac) > STOP_LINE_IN:
         return 0
@@ -1259,6 +1195,35 @@ def right_of_way_hold(me: number, w_de: List[number], w_frac: List[number], w_ok
     return 0
 
 
+def right_of_way_hold_fixed(me: number, w_de: List[number],
+                            w_frac: List[number], w_ok: List[number],
+                            w_wait: List[number],
+                            w_arrival: List[number], held_ms: number,
+                            my_arrival: number):
+    """Race-free hardware arbitration using one fixed arrival timestamp."""
+    if held_ms < STOP_HOLD_MS:
+        return 1
+    node = DE_HEAD[w_de[me]]
+    i = 0
+    while i < N_ROBOTS:
+        if i != me and w_ok[i] == 1:
+            if w_wait[i] == 0:
+                if in_node_box(node, w_de[i], w_frac[i]) == 1:
+                    return 1
+            elif DE_HEAD[w_de[i]] == node:
+                difference = w_arrival[i] - my_arrival
+                if difference < 0:
+                    if 0 - difference > ARRIVAL_TIE_TOKENS:
+                        return 1
+                absolute = difference
+                if absolute < 0:
+                    absolute = 0 - absolute
+                if absolute <= ARRIVAL_TIE_TOKENS and i < me:
+                    return 1
+        i = i + 1
+    return 0
+
+
 def escape_turn(my_de: number, w_de: List[number], w_frac: List[number], w_dead: List[number]):
     """Every road out is shut. Take the one that puts the most road between me
     and the nearest wreck.
@@ -1296,8 +1261,7 @@ def escape_turn(my_de: number, w_de: List[number], w_frac: List[number], w_dead:
 def cop_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_dead: List[number], target: number, phase: number, bars: List[number]):
     """Which way this cop turns at the junction it is arriving at.
 
-    PATROL  -- run the patrol plan: outer laps alternating with circuits
-               through the hub, spokes rotating between visits.
+    PATROL  -- follow this cop's fixed five-road circuit through the hub.
     PURSUIT -- cop 1 takes the shortest road to the target. Cop 2 takes the
                shortest road that is NOT cop 1's, so the two of them arrive
                from different directions instead of nose to tail.
@@ -1461,6 +1425,8 @@ def cop_speed(me: number, w_de: List[number], w_frac: List[number], w_ok: List[n
         cap = cop_gap_speed_cap(me, w_de, w_frac, w_ok)
         if cap != -1:
             return cap
+        if w_de[me] >= 8:
+            return SPD_SLOW
         return SPD_CRUISE
     if target == -1:
         return SPD_CRUISE
@@ -1796,6 +1762,232 @@ def edge_travel_ms(de: number, speed_ips: number):
 
 
 # --------------------------------------------------------------------------
+# ---- policy_table.py
+# --------------------------------------------------------------------------
+
+# ============================================================================
+# Replaceable pursuit-policy data.
+#
+# The hardware/motion/radio code never changes when a new policy is trained.
+# The exporter only replaces these mode values and parallel key/action lists.
+# An action is TURN * N_SPEEDS + SPEED, so it contains one junction choice and
+# one requested road speed. A missing key safely falls back to rules.py.
+# ============================================================================
+
+POLICY_STRICT = 0
+POLICY_TABLE = 1
+
+# Keep STRICT until a table produced with the exact policy_state_key() encoder
+# has been validated in simulation.
+COP_PURSUIT_POLICY_MODE = POLICY_STRICT
+ROBBER_PURSUIT_POLICY_MODE = POLICY_STRICT
+
+# MakeCode cannot infer a type from a module-level empty list. The -1 key is an
+# unreachable sentinel and therefore behaves exactly like an empty table.
+COP_POLICY_KEYS = [-1]
+COP_POLICY_ACTIONS = [0]
+ROBBER_POLICY_KEYS = [-1]
+ROBBER_POLICY_ACTIONS = [0]
+
+
+# --------------------------------------------------------------------------
+# ---- policy.py
+# --------------------------------------------------------------------------
+
+# ============================================================================
+# High-level policy boundary.
+#
+# Everything below this boundary is a decision: target, junction turn, speed.
+# Everything outside it is a skill: radio, odometry, line following, braking,
+# collision avoidance, bank launch, and physically executing a turn.
+#
+# A learned policy may only replace policy_table.py. If a state is absent or a
+# learned action names an illegal road, the strict rules remain the fallback.
+# ============================================================================
+
+policy_speed_choice = -1
+
+
+def policy_lookup(keys: List[number], actions: List[number], key: number):
+    i = 0
+    while i < len(keys):
+        if keys[i] == key:
+            if i < len(actions):
+                return actions[i]
+            return -1
+        i = i + 1
+    return -1
+
+
+def policy_frac_bucket(frac: number):
+    b = int(frac * 4)
+    if b < 0:
+        b = 0
+    if b > 3:
+        b = 3
+    return b
+
+
+def policy_nearest_cop(me: number, w_de: List[number],
+                       w_frac: List[number], w_ok: List[number]):
+    best_id = -1
+    best_dist = BIG
+    c = ID_COP_1
+    while c <= ID_COP_2:
+        if w_ok[c] == 1:
+            d = geodesic(w_de[me], w_frac[me], w_de[c], w_frac[c])
+            if d < best_dist:
+                best_dist = d
+                best_id = c
+        c = c + 1
+    return best_id
+
+
+def policy_state_key(me: number, w_de: List[number],
+                     w_frac: List[number], w_ok: List[number],
+                     focus: number):
+    # Compact, scale-independent graph observation. It contains road IDs and
+    # quartiles, never X/Y coordinates or mat dimensions. The simulator and
+    # table exporter must call this exact function.
+    focus_de = N_DIRECTED
+    focus_frac = 0
+    if focus >= 0:
+        if focus < N_ROBOTS:
+            if w_ok[focus] == 1:
+                focus_de = w_de[focus]
+                focus_frac = policy_frac_bucket(w_frac[focus])
+    partner_de = N_DIRECTED
+    partner = ID_COP_1
+    if me == ID_COP_1:
+        partner = ID_COP_2
+    elif me == ID_COP_2:
+        partner = ID_COP_1
+    elif me == ID_ROB_1:
+        partner = ID_ROB_2
+    else:
+        partner = ID_ROB_1
+    if w_ok[partner] == 1:
+        partner_de = w_de[partner]
+
+    key = me
+    key = key * N_DIRECTED + w_de[me]
+    key = key * 4 + policy_frac_bucket(w_frac[me])
+    key = key * (N_DIRECTED + 1) + focus_de
+    key = key * 4 + focus_frac
+    key = key * (N_DIRECTED + 1) + partner_de
+    return key
+
+
+def policy_action_turn(action: number):
+    return int(action / len(SPEEDS))
+
+
+def policy_action_speed(action: number):
+    return action % len(SPEEDS)
+
+
+def policy_cop_turn(me: number, w_de: List[number],
+                    w_frac: List[number], w_ok: List[number],
+                    w_dead: List[number], target: number,
+                    phase: number, bars: List[number]):
+    global policy_speed_choice
+    strict_turn = cop_turn(
+        me, w_de, w_frac, w_ok, w_dead, target, phase, bars)
+    if phase != PHASE_PURSUIT:
+        policy_speed_choice = -1
+        return strict_turn
+    if COP_PURSUIT_POLICY_MODE != POLICY_TABLE:
+        policy_speed_choice = -1
+        return strict_turn
+    key = policy_state_key(me, w_de, w_frac, w_ok, target)
+    action = policy_lookup(COP_POLICY_KEYS, COP_POLICY_ACTIONS, key)
+    if action < 0:
+        policy_speed_choice = -1
+        return strict_turn
+    learned_turn = policy_action_turn(action)
+    if learned_turn < 0 or learned_turn >= N_TURNS:
+        policy_speed_choice = -1
+        return strict_turn
+    if turn_is_legal(w_de[me], learned_turn) == 0:
+        policy_speed_choice = -1
+        return strict_turn
+    learned_out = turn_result(w_de[me], learned_turn)
+    if turn_is_barred(learned_out, bars) == 1:
+        policy_speed_choice = -1
+        return strict_turn
+    policy_speed_choice = policy_action_speed(action)
+    return learned_turn
+
+
+def policy_cop_speed(me: number, w_de: List[number],
+                     w_frac: List[number], w_ok: List[number],
+                     w_dead: List[number], target: number,
+                     phase: number):
+    strict_speed = cop_speed(
+        me, w_de, w_frac, w_ok, w_dead, target, phase)
+    if phase != PHASE_PURSUIT:
+        return strict_speed
+    if COP_PURSUIT_POLICY_MODE != POLICY_TABLE:
+        return strict_speed
+    if policy_speed_choice < 0:
+        return strict_speed
+    hazard = corpse_speed(w_de[me], w_frac[me], w_de, w_frac, w_dead)
+    if hazard != -1:
+        return hazard
+    return policy_speed_choice
+
+
+def policy_robber_turn(me: number, w_de: List[number],
+                       w_frac: List[number], w_ok: List[number],
+                       w_dead: List[number], phase: number,
+                       bars: List[number]):
+    global policy_speed_choice
+    strict_turn = robber_turn(
+        me, w_de, w_frac, w_ok, w_dead, phase, bars)
+    if phase != PHASE_PURSUIT:
+        policy_speed_choice = -1
+        return strict_turn
+    if ROBBER_PURSUIT_POLICY_MODE != POLICY_TABLE:
+        policy_speed_choice = -1
+        return strict_turn
+    focus = policy_nearest_cop(me, w_de, w_frac, w_ok)
+    key = policy_state_key(me, w_de, w_frac, w_ok, focus)
+    action = policy_lookup(ROBBER_POLICY_KEYS, ROBBER_POLICY_ACTIONS, key)
+    if action < 0:
+        policy_speed_choice = -1
+        return strict_turn
+    learned_turn = policy_action_turn(action)
+    if learned_turn < 0 or learned_turn >= N_TURNS:
+        policy_speed_choice = -1
+        return strict_turn
+    if turn_is_legal(w_de[me], learned_turn) == 0:
+        policy_speed_choice = -1
+        return strict_turn
+    learned_out = turn_result(w_de[me], learned_turn)
+    if turn_is_barred(learned_out, bars) == 1:
+        policy_speed_choice = -1
+        return strict_turn
+    policy_speed_choice = policy_action_speed(action)
+    return learned_turn
+
+
+def policy_robber_speed(me: number, w_de: List[number],
+                        w_frac: List[number], w_ok: List[number],
+                        w_dead: List[number], phase: number):
+    strict_speed = robber_speed(me, w_de, w_frac, w_ok, w_dead, phase)
+    if phase != PHASE_PURSUIT:
+        return strict_speed
+    if ROBBER_PURSUIT_POLICY_MODE != POLICY_TABLE:
+        return strict_speed
+    if policy_speed_choice < 0:
+        return strict_speed
+    hazard = corpse_speed(w_de[me], w_frac[me], w_de, w_frac, w_dead)
+    if hazard != -1:
+        return hazard
+    return policy_speed_choice
+
+
+# --------------------------------------------------------------------------
 # ---- proto.py
 # --------------------------------------------------------------------------
 
@@ -1843,6 +2035,7 @@ TYPE_ALLSTOP = 4      # base  -> everyone: stop, now, forever (the kill switch)
 TYPE_HELLO = 5        # robot -> base: I am placed and ready
 TYPE_HALT = 6         # base  -> everyone: freeze where you are (resumable)
 TYPE_RESUME = 7       # base  -> everyone: carry on from where you froze
+TYPE_WAIT = 8         # cop -> everyone: fixed mission-relative stop arrival
 
 
 def pack(mtype: number, rid: number, a: number, b: number, c: number):
@@ -1936,6 +2129,23 @@ def pack_hello(rid: number, de: number):
     return pack(TYPE_HELLO, rid, de, 0, 0)
 
 
+def pack_wait_arrival(rid: number, token: number):
+    """Fixed 100 ms arrival tick, up to 27.7 hours after patrol starts."""
+    t = token
+    if t < 0:
+        t = 0
+    if t > 999999:
+        t = 999999
+    a = int(t / 10000) % 100
+    b = int(t / 100) % 100
+    c = t % 100
+    return pack(TYPE_WAIT, rid, a, b, c)
+
+
+def msg_wait_arrival(m: number):
+    return msg_a(m) * 10000 + msg_b(m) * 100 + msg_c(m)
+
+
 # --------------------------------------------------------------------------
 # ---- hal.py
 # --------------------------------------------------------------------------
@@ -1971,7 +2181,8 @@ def pack_hello(rid: number, de: number):
 RADIO_INBOX_MAX = 16
 radio_inbox = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 radio_inbox_n = 0
-
+hal_last_left_pct = 0
+hal_last_right_pct = 0
 
 def hal_init_common():
     maqueenPlusV2.i2c_init()
@@ -1998,6 +2209,9 @@ def hal_init_camera():
 
 
 def hal_motors(left_pct: number, right_pct: number):
+    global hal_last_left_pct, hal_last_right_pct
+    hal_last_left_pct = left_pct
+    hal_last_right_pct = right_pct
     # The extension takes an UNSIGNED 0..255 speed plus a separate direction
     # enum -- there is no signed form -- so sign and magnitude are split here.
     # Percent stays the interface to the rest of the program; this is the only
@@ -2034,31 +2248,37 @@ def hal_motors(left_pct: number, right_pct: number):
 
 
 def hal_stop():
+    global hal_last_left_pct, hal_last_right_pct
+    hal_last_left_pct = 0
+    hal_last_right_pct = 0
     maqueenPlusV2.control_motor_stop(maqueenPlusV2.MyEnumMotor.ALL_MOTOR)
 
 
+def hal_read_line_analog():
+    """Five raw reflectance values, leftmost first.
+
+    On V3, white is high reflectance (about 3800 in DFRobot's example) and a
+    dark line is lower (about 2700). Unlike the digital patrol firmware, these
+    values let drive.py deliberately follow a WHITE road on a dark mat.
+    """
+    vals = []
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_L2))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_L1))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_M))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_R1))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_R2))
+    return vals
+
+
 def hal_read_line():
-    # FIVE sensors on this board, leftmost first. read_line_sensor_state gives
-    # the thresholded 0/1.
-    #
-    # NORMALISED HERE, ONCE. Everything above this file reads the answer as
-    # "1 means this sensor is over the road", and LINE_TAPE_VALUE says which raw
-    # value that is on this mat. The Maqueen sensors are designed for a BLACK
-    # line on a white floor; this mat is WHITE roads on a navy field, so the same
-    # sensor over a road reports the opposite bit. Getting that backwards does
-    # not fail loudly -- the follower steers off the road, at_junction() fires
-    # every time the line is lost, and line_is_lost() never fires at all -- so
-    # the sign lives in exactly one place and is measured, not assumed.
-    raw = []
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_L2))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_L1))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_M))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_R1))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_R2))
+    # Use the same measured analog split as the standalone patrol. The built-in
+    # digital patrol polarity is for black tape and was the source of the old
+    # white-road failure.
+    raw = hal_read_line_analog()
     out = []
     i = 0
     while i < NUM_LINE_SENSORS:
-        if raw[i] == LINE_TAPE_VALUE:
+        if raw[i] > WHITE_MIN:
             out.append(1)
         else:
             out.append(0)
@@ -2105,6 +2325,15 @@ def hal_read_distance_cm():
     return maqueenPlusV2.read_ultrasonic(DigitalPin.P13, DigitalPin.P14)
 
 
+def hal_read_wheel_speeds():
+    vals = []
+    vals.append(maqueenPlusV2.read_real_time_speed(
+        maqueenPlusV2.DirectionType2.LEFT))
+    vals.append(maqueenPlusV2.read_real_time_speed(
+        maqueenPlusV2.DirectionType2.RIGHT))
+    return vals
+
+
 def hal_red_in_view():
     # request() latches a frame; is_appear() reports on THAT frame, so the two
     # always go together. Returns True when the learned red colour is somewhere
@@ -2113,6 +2342,19 @@ def hal_red_in_view():
     # to stop for.
     huskylens.request()
     return huskylens.is_appear(RED_LEARNED_ID, HUSKYLENSResultType_t.HUSKYLENS_RESULT_BLOCK)
+
+
+def hal_red_width():
+    return huskylens.reade_box(RED_LEARNED_ID, Content1.WIDTH)
+
+
+def hal_poll_red_width():
+    huskylens.request()
+    if huskylens.is_appear(
+            RED_LEARNED_ID,
+            HUSKYLENSResultType_t.HUSKYLENS_RESULT_BLOCK):
+        return huskylens.reade_box(RED_LEARNED_ID, Content1.WIDTH)
+    return 0
 
 
 def hal_set_rgb(r: number, g: number, b: number):
@@ -2231,24 +2473,26 @@ radio.on_received_number(on_received_number)
 #
 #   at boot     the operator declares the starting road on the buttons
 #   at junction my_de = TRANSITION[my_de][turn], my_frac = 0   <-- HARD RESET
-#   in between  my_frac = elapsed time * nominal speed / road length
+#   in between  wheel-speed feedback is integrated into distance / road length
 #
 # Junctions are absolute landmarks. Position snaps back to an exactly known
 # value every 2-6 seconds, so error cannot accumulate across the mat -- the
 # worst it can ever be is one road's worth, and then it is gone.
 #
-# There is deliberately NO encoder in any of this. The Maqueen extension has no
-# cumulative tick counter; the nearest thing, read_real_time_speed, is a RATE,
-# and an earlier version of this project differenced it and divided by a ticks
-# constant, which computes an acceleration and calls it a distance. Rather than
-# fix that arithmetic, the whole dependency is gone.
+# Maqueen exposes wheel speed rather than cumulative ticks. Integrating that
+# measured rate is valid odometry; junction detection then snaps accumulated
+# drift back to zero every road. If speed feedback is temporarily unavailable,
+# the commanded nominal speed is the bounded fallback for that sample.
 # ============================================================================
 
 my_de = 0
 my_frac = 0.0
 edge_start_ms = 0
 last_error_sign = 1
+last_line_error = 0.0
+filtered_line_error = 0.0
 lost_line_start = -1
+both_blue_since = -1
 is_lost = 0
 pending_turn = 1          # TURN_STRAIGHT
 cmd_speed_idx = 2         # SPD_CRUISE
@@ -2264,6 +2508,13 @@ pos_last_ms = 0
 #: has passed to have driven clear of it.
 junction_seen_clear = 1
 junction_deaf_until_ms = 0
+junction_streak = 0
+
+# Encoder sample shared by odometry and closed-loop speed control.
+next_odom_read_ms = 0
+last_measured_speed_in_s = 0.0
+new_speed_sample = 0
+speed_control_pct = 30.0
 
 
 def declare_start(default_de: number):
@@ -2305,30 +2556,14 @@ def set_cmd_speed(idx: number):
 
 
 def update_position():
-    """Integrate distance along the current road, and notice if we are lost.
+    """Integrate the V3 wheel-speed encoders and snap back at every junction.
 
-    THIS INTEGRATES; IT DOES NOT EXTRAPOLATE. The first version computed
-    frac = (now - edge_start) * SPEEDS[current] / L, which is only correct if
-    the robot has been doing the current speed for the whole road. It has not:
-    it slows for corners, halts for a stop sign, holds at the hub, and stops
-    dead for a wreck. Two consequences, both silent and both bad:
-
-      * a second spent stationary at the stop line was still paid out as seven
-        inches of road, so the position broadcast to everyone else ran ahead of
-        the car and kept running
-      * the moment cop_speed returned SPD_STOP the whole product went to zero
-        and the estimate JUMPED BACK to the start of the road -- the robot
-        announced, over the radio, that it had teleported backwards
-
-    Integrating at the speed actually commanded during each interval has neither
-    failure. The step is capped so a slow loop -- a HuskyLens read is tens of
-    milliseconds -- cannot be paid out as inches nobody drove.
-
-    LOST is now measured in distance rather than time, for the same reason: a
-    robot that spent thirty seconds waiting for a blocked lane to clear has not
-    missed a junction, it has been standing still.
+    Exact road dimensions are not required to drive: the line and junction
+    sensors own physical motion. Lengths only convert measured distance to the
+    radio fraction used for planning between landmarks.
     """
     global my_frac, is_lost, edge_in, pos_last_ms
+    global next_odom_read_ms, last_measured_speed_in_s, new_speed_sample
     now = hal_millis()
     dt = now - pos_last_ms
     pos_last_ms = now
@@ -2336,7 +2571,22 @@ def update_position():
         dt = 0
     if dt > POS_MAX_STEP_MS:
         dt = POS_MAX_STEP_MS
-    edge_in = edge_in + (dt / 1000.0) * SPEEDS[cmd_speed_idx]
+    if now >= next_odom_read_ms:
+        next_odom_read_ms = now + ODOM_POLL_MS
+        speeds = hal_read_wheel_speeds()
+        average_cm_s = (abs(speeds[0]) + abs(speeds[1])) / 2.0
+        magnitude = abs(hal_last_left_pct) + abs(hal_last_right_pct)
+        forward = hal_last_left_pct + hal_last_right_pct
+        ratio = 0.0
+        if magnitude > 0 and forward > 0:
+            ratio = forward / magnitude
+        last_measured_speed_in_s = average_cm_s * ratio / 2.54
+        new_speed_sample = 1
+    distance_speed = last_measured_speed_in_s
+    if (abs(hal_last_left_pct) + abs(hal_last_right_pct) <= 0
+            or hal_last_left_pct + hal_last_right_pct <= 0):
+        distance_speed = 0.0
+    edge_in = edge_in + (dt / 1000.0) * distance_speed
 
     L = DE_LEN[my_de]
     if L <= 0.0:
@@ -2352,6 +2602,27 @@ def update_position():
         is_lost = 1
     else:
         is_lost = 0
+
+
+def speed_pct_for_command():
+    """Encoder feedback that turns a policy speed index into motor percent."""
+    global speed_control_pct, new_speed_sample
+    if cmd_speed_idx == SPD_STOP:
+        speed_control_pct = 0
+        new_speed_sample = 0
+        return 0
+    if speed_control_pct < SPEED_PCT_MIN:
+        speed_control_pct = SPEED_PCT[cmd_speed_idx]
+    if new_speed_sample == 1:
+        error_cm_s = (
+            SPEEDS[cmd_speed_idx] - last_measured_speed_in_s) * 2.54
+        speed_control_pct = speed_control_pct + SPEED_KP_PCT * error_cm_s
+        new_speed_sample = 0
+    if speed_control_pct < SPEED_PCT_MIN:
+        speed_control_pct = SPEED_PCT_MIN
+    if speed_control_pct > SPEED_PCT_MAX:
+        speed_control_pct = SPEED_PCT_MAX
+    return speed_control_pct
 
 
 def anchor_at(de: number, frac: number):
@@ -2370,23 +2641,16 @@ def anchor_at(de: number, frac: number):
 
 
 def bar_on_junction(line_vals: List[number]):
-    """Raw sensor answer: all five over tape at once.
-
-    That is what a crossing looks like from underneath -- the road you are on
-    plus the road going across it, and the bar is wide enough to see both. It is
-    also what a full-width bar of tape looks like, which is why each of the four
-    T-junctions on the loop needs a short stub of tape on the OUTSIDE, opposite
-    its spoke. Without one, a robot driving round the loop sees the spoke join
-    from one side only, three sensors light instead of five, and it goes past the
-    junction without ever knowing it was there. Nothing else re-anchors position,
-    so that one missing inch of tape loses the whole demo.
-    """
+    """Broad printed junction: at least four of the five sensors see white."""
     i = 0
+    count = 0
     while i < NUM_LINE_SENSORS:
-        if line_vals[i] == 0:
-            return 0
+        if line_vals[i] == 1:
+            count = count + 1
         i = i + 1
-    return 1
+    if count >= 4:
+        return 1
+    return 0
 
 
 def at_junction(line_vals: List[number]):
@@ -2403,16 +2667,21 @@ def at_junction(line_vals: List[number]):
     crossing. Clearance alone is wrong when a pivot leaves the bar half on the
     band, flickering, and re-arms on a single dropout.
     """
-    global junction_seen_clear
+    global junction_seen_clear, junction_streak
     raw = bar_on_junction(line_vals)
     if raw == 0:
+        junction_streak = 0
         junction_seen_clear = 1
         return 0
     if junction_seen_clear == 0:
         return 0
     if hal_millis() < junction_deaf_until_ms:
         return 0
-    return 1
+    junction_streak = junction_streak + 1
+    if junction_streak >= JUNCTION_CONFIRM_FRAMES:
+        junction_streak = 0
+        return 1
+    return 0
 
 
 def line_is_lost(line_vals: List[number]):
@@ -2457,6 +2726,44 @@ def pivot_in_place(sign: number, ms: number):
     hal_stop()
 
 
+def physical_turn_for(de: number, logical_turn: number):
+    # The Four-Loop print pinches at TOP and BOTTOM. Continuing around the rim
+    # is logically straight in the graph but physically a cusp pivot.
+    if logical_turn == TURN_STRAIGHT:
+        if de == 2 or de == 6:
+            return TURN_LEFT
+        if de == 1 or de == 5:
+            return TURN_RIGHT
+    return logical_turn
+
+
+def sensor_pivot(turn: number):
+    """Pivot until the middle sensor leaves the old road and finds the exit."""
+    direction = -1
+    if turn == TURN_RIGHT:
+        direction = 1
+    started = hal_millis()
+    saw_blue = 0
+    centred = 0
+    while hal_millis() - started < SENSOR_TURN_MAX_MS:
+        if direction < 0:
+            hal_motors(0 - SENSOR_TURN_PCT, SENSOR_TURN_PCT)
+        else:
+            hal_motors(SENSOR_TURN_PCT, 0 - SENSOR_TURN_PCT)
+        elapsed = hal_millis() - started
+        vals = hal_read_line()
+        if elapsed >= SENSOR_TURN_MIN_MS:
+            if vals[2] == 0:
+                saw_blue = 1
+                centred = 0
+            elif saw_blue == 1:
+                centred = centred + 1
+                if centred >= SENSOR_TURN_CONFIRM:
+                    break
+        hal_pause(10)
+    hal_stop()
+
+
 def take_junction(turn: number):
     """EXECUTE a turn, then re-anchor the position estimate. This is the moment
     all accumulated timing error is discarded.
@@ -2476,17 +2783,19 @@ def take_junction(turn: number):
         out = turn_result(my_de, turn)
     if out == -1:
         return
-    if turn == TURN_RIGHT:
-        pivot_in_place(1, TURN_90_MS)
-    elif turn == TURN_LEFT:
-        pivot_in_place(-1, TURN_90_MS)
-    elif turn == TURN_UTURN:
+    physical_turn = physical_turn_for(my_de, turn)
+
+    # Move the axle, rather than only the forward sensor bar, into the crossing.
+    hal_stop()
+    hal_pause(JUNCTION_BRAKE_MS)
+    hal_motors(JUNCTION_ENTRY_PCT, JUNCTION_ENTRY_PCT)
+    hal_pause(JUNCTION_CENTER_MS)
+    hal_stop()
+
+    if physical_turn == TURN_RIGHT or physical_turn == TURN_LEFT:
+        sensor_pivot(physical_turn)
+    elif physical_turn == TURN_UTURN:
         pivot_in_place(1, UTURN_PIVOT_MS)
-    else:
-        # Straight on. Still settle, so the crossing is read once and not three
-        # times as the bar clears it, but there is nothing to swing.
-        hal_stop()
-        hal_pause(JUNCTION_BRAKE_MS)
     anchor_at(out, 0.0)
     # Standing on the crossing we just took. Deaf until we have driven off it.
     junction_seen_clear = 0
@@ -2513,27 +2822,43 @@ def do_uturn():
 
 
 def join_from_bank(exit_de: number):
-    """Drive off the building, onto the line, and TURN TO FACE THE WAY CHOSEN.
-
-    The robber is parked on the bank with its nose pointing at the road, so
-    driving forward puts it ACROSS the road, not along it. The turn is not
-    optional and it was missing: the first version drove forward, declared
-    itself on directed edge `exit_de`, and handed over to the line follower --
-    which found five sensors on tape at once, called it a junction, and turned
-    at random. Whichever way it ended up facing, the position it broadcast said
-    otherwise, and every cop planned against a robber that was not there.
-
-    Which way to swing depends only on how the car was parked, so it is one
-    configured sign rather than something derived from a drawing.
-    """
+    """Drive forward until the real white road is found, then turn onto it."""
     global junction_seen_clear, junction_deaf_until_ms
     sign = BANK_EXIT_TURN_SIGN
     if exit_de != BANK_DE:
         sign = -sign
-    set_cmd_speed(SPD_CRUISE)
-    hal_motors(SPEED_PCT[SPD_CRUISE], SPEED_PCT[SPD_CRUISE])
-    hal_pause(BANK_EXIT_MS)
-    pivot_in_place(sign, TURN_90_MS)
+
+    started = hal_millis()
+    confirmed = 0
+    while hal_millis() - started < BANK_SEARCH_MAX_MS:
+        hal_motors(JUNCTION_ENTRY_PCT, JUNCTION_ENTRY_PCT)
+        vals = hal_read_line()
+        white_count = 0
+        i = 0
+        while i < NUM_LINE_SENSORS:
+            if vals[i] == 1:
+                white_count = white_count + 1
+            i = i + 1
+        if white_count >= 2:
+            confirmed = confirmed + 1
+            if confirmed >= BANK_LINE_CONFIRM_FRAMES:
+                break
+        else:
+            confirmed = 0
+        hal_pause(10)
+    if confirmed < BANK_LINE_CONFIRM_FRAMES:
+        hal_stop()
+        return 0
+
+    # The sensor bar reaches the road before the axle.
+    hal_motors(JUNCTION_ENTRY_PCT, JUNCTION_ENTRY_PCT)
+    hal_pause(JUNCTION_CENTER_MS)
+    hal_stop()
+    if sign >= 0:
+        sensor_pivot(TURN_RIGHT)
+    else:
+        sensor_pivot(TURN_LEFT)
+
     frac = BANK_FRAC
     if exit_de != BANK_DE:
         # Same physical spot walked the other way, so the fraction mirrors.
@@ -2543,45 +2868,69 @@ def join_from_bank(exit_de: number):
     # junction gets, for the same reason.
     junction_seen_clear = 0
     junction_deaf_until_ms = hal_millis() + JUNCTION_CLEAR_MS
+    return 1
 
 
 def follow_line(line_vals: List[number], speed_pct: number):
-    """Proportional steering. Returns nothing; commands the motors directly."""
-    global last_error_sign, lost_line_start
+    """Smoothed five-sensor centroid for the white road on navy."""
+    global last_error_sign, last_line_error, filtered_line_error
+    global lost_line_start, both_blue_since
     now = hal_millis()
+    vals = hal_read_line_analog()
+    weighted = 0.0
+    total = 0.0
+    i = 0
+    while i < NUM_LINE_SENSORS:
+        w = vals[i] - WHITE_MIN
+        if w < 0:
+            w = 0
+        weighted = weighted + (i - 2) * w
+        total = total + w
+        i = i + 1
 
-    if line_is_lost(line_vals):
-        if lost_line_start == -1:
-            lost_line_start = now
-        if now - lost_line_start > LOST_LINE_MS:
-            # Sweep back toward whichever side the line was last seen on.
-            if last_error_sign >= 0:
-                hal_motors(PIVOT_RECOVERY_PCT, -PIVOT_RECOVERY_PCT)
-            else:
-                hal_motors(-PIVOT_RECOVERY_PCT, PIVOT_RECOVERY_PCT)
-            return
+    if total >= LINE_MIN_SIGNAL:
+        lost_line_start = -1
+        both_blue_since = -1
+        measured = weighted / total
+        filtered_line_error = (
+            filtered_line_error * (1.0 - LINE_FILTER_NEW)
+            + measured * LINE_FILTER_NEW)
+        last_line_error = filtered_line_error
+        if filtered_line_error > 0.05:
+            last_error_sign = 1
+        elif filtered_line_error < -0.05:
+            last_error_sign = -1
+        correction = ANALOG_KP * filtered_line_error
+        left = speed_pct + correction
+        right = speed_pct - correction
+        maximum = speed_pct + 8
+        if maximum > SPEED_PCT_MAX:
+            maximum = SPEED_PCT_MAX
+        if left < SPEED_PCT_MIN:
+            left = SPEED_PCT_MIN
+        if right < SPEED_PCT_MIN:
+            right = SPEED_PCT_MIN
+        if left > maximum:
+            left = maximum
+        if right > maximum:
+            right = maximum
+        hal_motors(left, right)
+        return
+
+    # Thin blue grid stripe: keep the previous heading long enough to cross it.
+    if both_blue_since < 0:
+        both_blue_since = now
+    if now - both_blue_since <= BLUE_CROSS_MS:
         hal_motors(speed_pct, speed_pct)
         return
 
-    lost_line_start = -1
-    err = line_error(line_vals)
-    if err >= 0.0:
-        last_error_sign = 1
+    # True loss: slow pivot toward the most recent side of the road.
+    if lost_line_start < 0:
+        lost_line_start = now
+    if last_error_sign >= 0:
+        hal_motors(SENSOR_TURN_PCT, 0 - SENSOR_TURN_PCT)
     else:
-        last_error_sign = -1
-
-    turn_term = KP * err
-    left = speed_pct + turn_term
-    right = speed_pct - turn_term
-    if left > 100:
-        left = 100
-    if left < -100:
-        left = -100
-    if right > 100:
-        right = 100
-    if right < -100:
-        right = -100
-    hal_motors(left, right)
+        hal_motors(0 - SENSOR_TURN_PCT, SENSOR_TURN_PCT)
 
 
 # --------------------------------------------------------------------------
@@ -2603,15 +2952,11 @@ def follow_line(line_vals: List[number], speed_pct: number):
 # on a single-lane line-follow track are a wall, and in simulation the patrol
 # cops drove straight into them.
 #
-# THE BUTTON ARMS; THE ROBBER PICKS THE MOMENT.
-# The PURSUIT broadcast is a person pressing the button on the base. It does
-# NOT launch the robbers -- when it did, the moment it fired kept having a
-# patrol car about 9 in from the bank, and the first robber out was arrested
-# within seconds, every run. An armed robber watches the radio and leaves when
-# the bank's own road has real usable space down it (rules.robber_breakout),
-# or when patience runs out so the show cannot stall. Both robbers run the
-# same test about the same building on the same broadcasts, so they leave
-# together, the way the bank job is supposed to look.
+# THE PURSUIT BUTTON LAUNCHES BOTH ROBBERS.
+# Cops hold in place for five seconds. During that head start each robber
+# drives forward from the bank until its sensors find the physical white road,
+# centres its axle over the road, pivots 90 degrees, and only then announces an
+# on-track position and begins the selected strict/table pursuit policy.
 #
 # Stop signs: the robber does NOT obey them, and has no camera. It is only ever
 # on the road during PURSUIT and a getaway car does not queue at a four-way stop.
@@ -2629,6 +2974,7 @@ running = 1
 halted = 0
 halt_started_ms = -1
 on_track = 0
+bank_launch_failed = 0
 captured = 0
 
 #: -1 until the pursuit broadcast arms this robber; then the arming time, so
@@ -2770,10 +3116,13 @@ def leave_the_bank(exit_de: number):
     The driving half, including the 90 degree pivot that actually points the car
     down the road, is join_from_bank in drive.py.
     """
-    global on_track
+    global on_track, bank_launch_failed
     hal_set_rgb(255, 255, 0)
-    join_from_bank(exit_de)
-    on_track = 1
+    if join_from_bank(exit_de) == 1:
+        on_track = 1
+    else:
+        bank_launch_failed = 1
+        hal_show_fail()
 
 
 # ---------------------------------------------------------------- boot
@@ -2862,18 +3211,15 @@ while True:
         set_cmd_speed(SPD_STOP)
         hal_stop()
         hal_set_rgb(255, 255, 0)
+        if bank_launch_failed == 1:
+            hal_show_fail()
+            hal_pause(50)
+            continue
         refresh_world()
         if phase == PHASE_PURSUIT:
             if armed_since_ms < 0:
                 armed_since_ms = now
-            if robber_breakout_clear(w_de, w_frac, w_ok) == 1:
-                clear_streak = clear_streak + 1
-            else:
-                clear_streak = 0
-            if robber_breakout(clear_streak, now - armed_since_ms) == 1:
-                leave_the_bank(robber_exit_de(MY_ID, w_de, w_frac, w_ok))
-            else:
-                hal_pause(200)
+            leave_the_bank(robber_exit_de(MY_ID, w_de, w_frac, w_ok))
         else:
             if phase == PHASE_SETUP and now - last_hello_ms >= 1000:
                 # Re-offer the HELLO until the base is heard from. A one-shot
@@ -2938,17 +3284,23 @@ while True:
     # run through a road with a wrecked robot lying in it.
     set_open_roads(corpse_bars(w_de, w_frac, w_dead))
 
-    set_cmd_speed(robber_speed(MY_ID, w_de, w_frac, w_ok, w_dead, phase))
+    set_cmd_speed(policy_robber_speed(
+        MY_ID, w_de, w_frac, w_ok, w_dead, phase))
     if is_lost == 1:
         set_cmd_speed(SPD_SLOW)
-        hal_show_string("?")
-    speed_pct = SPEED_PCT[cmd_speed_idx]
+        # Keep the steering loop live; scrolling a "?" blocks sensor updates.
+    if cmd_speed_idx == SPD_STOP:
+        hal_stop()
+        hal_pause(20)
+        continue
+    speed_pct = speed_pct_for_command()
 
     line_vals = hal_read_line()
     if at_junction(line_vals):
         # take_junction does the settle AND the pivot. It used to do neither --
         # the pause was here and the turn was never executed at all.
-        pending_turn = robber_turn(MY_ID, w_de, w_frac, w_ok, w_dead, phase, bars)
+        pending_turn = policy_robber_turn(
+            MY_ID, w_de, w_frac, w_ok, w_dead, phase, bars)
         take_junction(pending_turn)
         hal_motors(speed_pct, speed_pct)
         hal_set_rgb(255, 0, 255)

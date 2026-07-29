@@ -42,7 +42,9 @@ def fresh_robot():
     with open(os.path.join(HERE, "rules.py")) as fh:
         exec(compile(fh.read(), "rules.py", "exec"), ns)
 
-    log = {"clock": 0, "motors": [], "pauses": []}
+    log = {"clock": 0, "motors": [], "pauses": [],
+           "analog": [2700, 3600, 3800, 3600, 2700],
+           "pivot_reads": 0, "last_motor": (0, 0)}
 
     def hal_millis():
         return log["clock"]
@@ -54,19 +56,48 @@ def fresh_robot():
         log["clock"] = log["clock"] + ms
 
     def hal_motors(l, r):
+        ns["hal_last_left_pct"] = l
+        ns["hal_last_right_pct"] = r
+        log["last_motor"] = (l, r)
+        if l * r >= 0:
+            log["pivot_reads"] = 0
         log["motors"].append((log["clock"], l, r))
 
     def hal_stop():
+        ns["hal_last_left_pct"] = 0
+        ns["hal_last_right_pct"] = 0
+        log["last_motor"] = (0, 0)
         log["motors"].append((log["clock"], 0, 0))
 
     def nothing(*a):
         return None
+
+    def hal_read_line_analog():
+        return list(log["analog"])
+
+    def hal_read_line():
+        l, r = log["last_motor"]
+        if l * r < 0:
+            log["pivot_reads"] += 1
+            if log["pivot_reads"] <= 20:
+                return [0, 0, 0, 0, 0]
+            return [0, 0, 1, 0, 0]
+        return [1 if v > ns["WHITE_MIN"] else 0 for v in log["analog"]]
+
+    def hal_read_wheel_speeds():
+        speed_cm_s = ns["SPEEDS"][ns["cmd_speed_idx"]] * 2.54
+        return [speed_cm_s, speed_cm_s]
 
     ns.update({
         "hal_millis": hal_millis,
         "hal_pause": hal_pause,
         "hal_motors": hal_motors,
         "hal_stop": hal_stop,
+        "hal_read_line_analog": hal_read_line_analog,
+        "hal_read_line": hal_read_line,
+        "hal_read_wheel_speeds": hal_read_wheel_speeds,
+        "hal_last_left_pct": 0,
+        "hal_last_right_pct": 0,
         "hal_show_number": nothing,
         "hal_show_string": nothing,
         "hal_show_ok": nothing,
@@ -83,6 +114,9 @@ def fresh_robot():
 
 def advance(ns, ms):
     """Move the clock and let the robot integrate, the way the main loop does."""
+    pct = ns["SPEED_PCT"][ns["cmd_speed_idx"]]
+    ns["hal_last_left_pct"] = pct
+    ns["hal_last_right_pct"] = pct
     ns["_log"]["clock"] += ms
     ns["update_position"]()
 
@@ -98,6 +132,15 @@ def all_on(ns):
 
 def centred(ns):
     return [0, 0, 1, 0, 0]
+
+
+def confirm_junction(ns):
+    result = 0
+    i = 0
+    while i < ns["JUNCTION_CONFIRM_FRAMES"]:
+        result = ns["at_junction"](all_on(ns))
+        i += 1
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -185,7 +228,7 @@ def test_one_junction_is_taken_once():
     ns["anchor_at"](0, 0.0)
     ns["set_cmd_speed"](ns["SPD_CRUISE"])
     check("the first arrival at a crossing is a junction",
-          ns["at_junction"](all_on(ns)) == 1)
+          confirm_junction(ns) == 1)
     ns["take_junction"](ns["TURN_STRAIGHT"])
     n = 0
     i = 0
@@ -198,6 +241,18 @@ def test_one_junction_is_taken_once():
           n == 0, "%d re-triggers" % n)
 
 
+def test_printed_t_junction_patterns():
+    ns = fresh_robot()
+    check("three-white road shoulder is not a junction",
+          ns["bar_on_junction"]([1, 1, 1, 0, 0]) == 0)
+    check("four-white crossing is a junction",
+          ns["bar_on_junction"]([1, 1, 1, 1, 0]) == 1)
+    check("centred wide road (01110) is not a junction",
+          ns["bar_on_junction"]([0, 1, 1, 1, 0]) == 0)
+    check("ordinary one-sensor line is not a junction",
+          ns["bar_on_junction"](centred(ns)) == 0)
+
+
 def test_it_re_arms_once_it_has_driven_clear():
     ns = fresh_robot()
     ns["anchor_at"](0, 0.0)
@@ -207,7 +262,7 @@ def test_it_re_arms_once_it_has_driven_clear():
           ns["at_junction"](all_on(ns)) == 0)
     ns["at_junction"](centred(ns))           # bar now over ordinary road
     check("after driving clear, the next crossing counts again",
-          ns["at_junction"](all_on(ns)) == 1)
+          confirm_junction(ns) == 1)
 
 
 def test_clear_tape_alone_does_not_re_arm_it():
@@ -229,9 +284,13 @@ def test_a_turn_costs_the_time_the_simulator_charges():
     t0 = ns["_log"]["clock"]
     ns["take_junction"](ns["TURN_RIGHT"])
     spent = ns["_log"]["clock"] - t0
-    want = ns["JUNCTION_BRAKE_MS"] + ns["TURN_90_MS"]
-    check("a 90 degree turn costs settle + pivot", spent == want,
-          "%d ms, expected %d" % (spent, want))
+    minimum = (ns["JUNCTION_BRAKE_MS"] + ns["JUNCTION_CENTER_MS"]
+               + ns["SENSOR_TURN_MIN_MS"])
+    maximum = (ns["JUNCTION_BRAKE_MS"] + ns["JUNCTION_CENTER_MS"]
+               + ns["SENSOR_TURN_MAX_MS"])
+    check("a 90 degree turn centres then sensor-acquires its exit",
+          minimum <= spent <= maximum,
+          "%d ms, expected %d..%d" % (spent, minimum, maximum))
 
 
 def test_a_junction_re_anchors_the_estimate():
@@ -308,17 +367,18 @@ def test_the_bank_join_is_not_read_as_a_junction():
 # 4. LINE FOLLOWING
 # --------------------------------------------------------------------------
 
-def test_the_follower_steers_toward_the_line():
+def test_the_analog_follower_steers_toward_white():
     ns = fresh_robot()
-    ns["follow_line"]([0, 0, 0, 0, 1], 55)   # line off to the right
-    _t, l, r = ns["_log"]["motors"][-1]
-    check("line to the right -> left wheel faster", l > r, "%s %s" % (l, r))
-    ns["follow_line"]([1, 0, 0, 0, 0], 55)
-    _t, l, r = ns["_log"]["motors"][-1]
-    check("line to the left -> right wheel faster", r > l, "%s %s" % (l, r))
-    ns["follow_line"](centred(ns), 55)
-    _t, l, r = ns["_log"]["motors"][-1]
-    check("centred -> straight on", l == r == 55)
+    ns["_log"]["analog"] = [2700, 2800, 3000, 3700, 3900]
+    ns["follow_line"](centred(ns), 30)
+    _t, left, right = ns["_log"]["motors"][-1]
+    check("brighter white road to the right turns right",
+          left > right, "%s/%s" % (left, right))
+    ns["_log"]["analog"] = [3900, 3700, 3000, 2800, 2700]
+    ns["follow_line"](centred(ns), 30)
+    _t, left, right = ns["_log"]["motors"][-1]
+    check("brighter white road to the left turns left",
+          right > left, "%s/%s" % (left, right))
 
 
 def main():
@@ -329,6 +389,7 @@ def main():
         test_a_stalled_loop_is_not_paid_out_as_inches,
         test_lost_is_measured_in_distance_not_time,
         test_one_junction_is_taken_once,
+        test_printed_t_junction_patterns,
         test_it_re_arms_once_it_has_driven_clear,
         test_clear_tape_alone_does_not_re_arm_it,
         test_a_turn_costs_the_time_the_simulator_charges,
@@ -337,7 +398,7 @@ def main():
         test_leaving_the_bank_actually_turns_onto_the_road,
         test_the_two_ways_out_of_the_bank_pivot_opposite_ways,
         test_the_bank_join_is_not_read_as_a_junction,
-        test_the_follower_steers_toward_the_line,
+        test_the_analog_follower_steers_toward_white,
     ]:
         fn()
     print()

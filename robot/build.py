@@ -1,11 +1,11 @@
-"""Concatenate the robot sources into three pasteable MakeCode programs.
+"""Concatenate the robot sources into pasteable MakeCode programs.
 
 MakeCode has no module system: whatever you paste into the Python view is the
 whole program. So the project is written as small files for the sake of the
 people reading it, and this script glues them into the three artifacts that
 actually get flashed.
 
-    python3 robot/build.py            # write robot/build/{cop,robber,base}.py
+    python3 robot/build.py            # write robot/build/*.py
     python3 robot/build.py --check    # exit 1 if they are stale or non-compliant
 
 Every output is checked against the MakeCode dialect before it is written. The
@@ -26,9 +26,12 @@ OUT = os.path.join(HERE, "build")
 #: code that uses them runs. rules.py first (it defines every constant), then
 #: the protocol, then hardware, then driving, then the program itself.
 PROGRAMS = {
-    "cop": ["rules.py", "proto.py", "hal.py", "drive.py", "cop_main.py"],
-    "robber": ["rules.py", "proto.py", "hal.py", "drive.py", "robber_main.py"],
+    "cop": ["rules.py", "policy_table.py", "policy.py",
+            "proto.py", "hal.py", "drive.py", "cop_main.py"],
+    "robber": ["rules.py", "policy_table.py", "policy.py",
+               "proto.py", "hal.py", "drive.py", "robber_main.py"],
     "base": ["rules.py", "proto.py", "hal.py", "base_main.py"],
+    "patrol": ["patrol_main.py"],
 }
 
 RADIO_HANDLER = '''

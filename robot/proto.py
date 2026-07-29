@@ -42,6 +42,7 @@ TYPE_ALLSTOP = 4      # base  -> everyone: stop, now, forever (the kill switch)
 TYPE_HELLO = 5        # robot -> base: I am placed and ready
 TYPE_HALT = 6         # base  -> everyone: freeze where you are (resumable)
 TYPE_RESUME = 7       # base  -> everyone: carry on from where you froze
+TYPE_WAIT = 8         # cop -> everyone: fixed mission-relative stop arrival
 
 
 def pack(mtype: number, rid: number, a: number, b: number, c: number):
@@ -133,3 +134,20 @@ def pack_resume():
 
 def pack_hello(rid: number, de: number):
     return pack(TYPE_HELLO, rid, de, 0, 0)
+
+
+def pack_wait_arrival(rid: number, token: number):
+    """Fixed 100 ms arrival tick, up to 27.7 hours after patrol starts."""
+    t = token
+    if t < 0:
+        t = 0
+    if t > 999999:
+        t = 999999
+    a = int(t / 10000) % 100
+    b = int(t / 100) % 100
+    c = t % 100
+    return pack(TYPE_WAIT, rid, a, b, c)
+
+
+def msg_wait_arrival(m: number):
+    return msg_a(m) * 10000 + msg_b(m) * 100 + msg_c(m)

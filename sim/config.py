@@ -223,8 +223,8 @@ MAX_DECISIONS = int(round(EPISODE_MAX_S * DECISION_HZ))
 # Two modes and a button. The base station owns the phase; no robot decides a phase for
 # itself, so the four units cannot drift out of phase with one another.
 #
-#   PATROL   the cops work the city -- outer laps alternating with circuits through the
-#            hub, obeying the stop signs -- indefinitely, until a person presses the
+#   PATROL   the cops work the city on two fixed circuits through the hub, obeying the
+#            two directional stop signs -- indefinitely, until a person presses the
 #            button on the base. The robbers sit parked in the bank.
 #   PURSUIT  the button. Everyone stops caring about signs; the robbers are ARMED and
 #            leave the bank at a moment of their own choosing (rules.robber_breakout).
@@ -254,6 +254,7 @@ COP_2_START_DE = int(_DEMO["COP_2_START_DE"])
 #: thing the measurement exists to validate.
 PRESS_AFTER_S = float(_DEMO["PRESS_AFTER_S"])
 PRESS_JITTER_S = float(_DEMO["PRESS_JITTER_S"])
+COP_PURSUIT_PAUSE_S = float(_DEMO["COP_PURSUIT_PAUSE_S"])
 
 #: The robbers' own breakout gate (mirrored into rules.py; the robots run the same
 #: numbers).
@@ -293,13 +294,15 @@ ROBBER_SCATTER_IN = float(_DEMO["ROBBER_SCATTER_IN"])
 # them during PURSUIT.
 
 _STOP = _CFG["stop_sign"]
-SIGN_NODES = list(_STOP["SIGN_NODES"])
+SIGN_APPROACHES = list(_STOP["SIGN_APPROACHES"])
 STOP_LINE_IN = float(_STOP["STOP_LINE_IN"])
 STOP_SLOW_IN = float(_STOP["STOP_SLOW_IN"])
 SIGN_VIS_IN = float(_STOP["SIGN_VIS_IN"])
 STOP_HOLD_S = float(_STOP["STOP_HOLD_S"])
 STOP_CLEAR_IN = float(_STOP["STOP_CLEAR_IN"])
 WAIT_TOK_MS = int(_STOP["WAIT_TOK_MS"])
+ARRIVAL_TOKEN_MS = int(_STOP["ARRIVAL_TOKEN_MS"])
+ARRIVAL_TIE_TOKENS = int(_STOP["ARRIVAL_TIE_TOKENS"])
 #: Informational: how many decisions that hold spans. rules.right_of_way_hold compares
 #: milliseconds directly, on the robot and in the sim alike, so nothing depends on this
 #: rounding -- it is here so the config summary can say what the hold costs in decisions.
@@ -394,6 +397,26 @@ NUM_LINE_SENSORS = int(_RT["NUM_LINE_SENSORS"])
 LINE_TAPE_VALUE = int(_RT["LINE_TAPE_VALUE"])
 POS_MAX_STEP_MS = int(_RT["POS_MAX_STEP_MS"])
 KP = float(_RT["KP"])
+ANALOG_KP = float(_RT["ANALOG_KP"])
+ANALOG_KD = float(_RT["ANALOG_KD"])
+ANALOG_MIN_CONTRAST = int(_RT["ANALOG_MIN_CONTRAST"])
+WHITE_MIN = int(_RT["WHITE_MIN"])
+LINE_FILTER_NEW = float(_RT["LINE_FILTER_NEW"])
+LINE_MIN_SIGNAL = int(_RT["LINE_MIN_SIGNAL"])
+BLUE_CROSS_MS = int(_RT["BLUE_CROSS_MS"])
+JUNCTION_CONFIRM_FRAMES = int(_RT["JUNCTION_CONFIRM_FRAMES"])
+JUNCTION_ENTRY_PCT = int(_RT["JUNCTION_ENTRY_PCT"])
+JUNCTION_CENTER_MS = int(_RT["JUNCTION_CENTER_MS"])
+SENSOR_TURN_PCT = int(_RT["SENSOR_TURN_PCT"])
+SENSOR_TURN_MIN_MS = int(_RT["SENSOR_TURN_MIN_MS"])
+SENSOR_TURN_MAX_MS = int(_RT["SENSOR_TURN_MAX_MS"])
+SENSOR_TURN_CONFIRM = int(_RT["SENSOR_TURN_CONFIRM"])
+BANK_SEARCH_MAX_MS = int(_RT["BANK_SEARCH_MAX_MS"])
+BANK_LINE_CONFIRM_FRAMES = int(_RT["BANK_LINE_CONFIRM_FRAMES"])
+ODOM_POLL_MS = int(_RT["ODOM_POLL_MS"])
+SPEED_KP_PCT = float(_RT["SPEED_KP_PCT"])
+SPEED_PCT_MIN = int(_RT["SPEED_PCT_MIN"])
+SPEED_PCT_MAX = int(_RT["SPEED_PCT_MAX"])
 ESTOP_DIST_CM = float(_RT["ESTOP_DIST_CM"])
 COLLISION_AVOID_CM = float(_RT["COLLISION_AVOID_CM"])
 LOST_LINE_MS = int(_RT["LOST_LINE_MS"])
@@ -403,6 +426,7 @@ STOP_SIGN_HOLD_MS = int(_RT["STOP_SIGN_HOLD_MS"])
 STOP_SIGN_LOCKOUT_MS = int(_RT["STOP_SIGN_LOCKOUT_MS"])
 SIGN_CAL_K = float(_RT["SIGN_CAL_K"])
 SIGN_MIN_WIDTH_PX = int(_RT["SIGN_MIN_WIDTH_PX"])
+HUSKY_POLL_MS = int(_RT["HUSKY_POLL_MS"])
 RED_LEARNED_ID = int(_RT["RED_LEARNED_ID"])
 HUSKYLENS_MAX_ID = int(_RT["HUSKYLENS_MAX_ID"])
 
@@ -642,6 +666,22 @@ def validate():
             % (SIGN_VIS_IN, STOP_SLOW_IN))
     if SIGN_MIN_WIDTH_PX < 1:
         errors.append("SIGN_MIN_WIDTH_PX must be at least 1, got %d." % SIGN_MIN_WIDTH_PX)
+    valid_nodes = set(NODE_XY)
+    valid_roads = {
+        "N>E", "E>N", "E>S", "S>E", "S>W", "W>S", "W>N", "N>W",
+        "N>C", "C>N", "C>S", "S>C", "E>C", "C>E", "C>W", "W>C",
+    }
+    if len(SIGN_APPROACHES) != 2:
+        errors.append(
+            "This photographed mat has exactly two stop signs; SIGN_APPROACHES has %d."
+            % len(SIGN_APPROACHES))
+    for approach in SIGN_APPROACHES:
+        parts = approach.split(">")
+        if (len(parts) != 2 or parts[0] not in valid_nodes
+                or parts[1] not in valid_nodes or approach not in valid_roads):
+            errors.append(
+                "Invalid SIGN_APPROACHES entry %r; use a directed road such as N>C."
+                % approach)
 
     if SPEEDS[0] != 0.0:
         errors.append(
@@ -720,13 +760,12 @@ def report():
     print()
     print("  DEMO TIMELINE  (two modes and a button; real seconds, played back 1:1)")
     _opening = NOMINAL_OPENING_S
-    print("    patrol       indefinite: laps + hub circuits (cop 2 offset %d junctions);"
-          % PATROL_OFFSET_JUNCTIONS)
-    print("                 nominal lap %5.2f s; sim presses the button at %.0f +/- %.0f s"
+    print("    patrol       two fixed five-road circuits through the centre;")
+    print("                 nominal outer lap %5.2f s; sim presses the button at %.0f +/- %.0f s"
           % (NOMINAL_LAP_S, PRESS_AFTER_S, PRESS_JITTER_S))
-    print("    stop signs   at %s: line %.2f in out, hold %.1f s (%d decisions), "
+    print("    stop signs   on %s: line %.2f in out, hold %.1f s (%d decisions), "
           "first-to-stop first, clear %.1f in"
-          % (",".join(SIGN_NODES), STOP_LINE_IN, STOP_HOLD_S, STOP_HOLD_DECISIONS,
+          % (",".join(SIGN_APPROACHES), STOP_LINE_IN, STOP_HOLD_S, STOP_HOLD_DECISIONS,
              STOP_CLEAR_IN))
     print("    gap keeping  slow inside %.1f in, hold inside %.1f in (follower only)"
           % (GAP_SLOW_IN, GAP_HOLD_IN))

@@ -2,14 +2,14 @@
 
 What the system does, why each rule is the way it is, and which numbers are still guesses.
 
-Status: 2026-07-26. **The demo was rebuilt as a two-mode show on this date** — indefinite
-patrol with live traffic rules, ended by an operator button that ARMS (not launches) the
-robbers. §1 below is current. Sections after it describe mechanisms that survived the
+Status: 2026-07-28. **The demo is a two-mode show** — indefinite patrol with live
+traffic rules, ended by an operator button that immediately launches the robbers and
+holds the cops for five seconds. §1 below is current. Sections after it describe mechanisms that survived the
 rebuild (usable road, the pincer, capture, radio staleness) and are still authoritative
 for those; where a number disagrees with `config/mat_config.json` or `docs/bringup.md`
 §6, the config and the bring-up doc win — they are regenerated, this prose is not.
-2026-07-25: reinforcement learning was removed and replaced with explicit rules; see
-"History" at the end for what was measured and why.
+The checked-in pursuit policy is deterministic. A future trained lookup table can replace
+only the high-level junction/speed decisions without replacing the robot skills.
 
 ---
 
@@ -21,9 +21,8 @@ between them are the OPERATOR's — patrol has no lap quota and no timeout.
 | event | cops | robbers |
 |---|---|---|
 | SETUP | placed on marked start roads, identity set on buttons; all units HELLO until the base answers | parked **on the bank building**, off the road |
-| **A on the base** → PATROL | work the city indefinitely: outer laps alternating with circuits through the hub, spokes rotating between visits. Stop at every red sign (~1 s), first-to-stop crosses first, gap held behind the partner | held, silent, untargetable |
-| **A again** → PURSUIT | pursue, **ignore red signs** (sirens) | ARMED — still parked, watching the radio |
-| **one way out of the bank has `BREAKOUT_CLEAR_IN` of usable road, `BREAKOUT_STREAK` decisions running** (or patience expires) | — | both pull off the building together, facing the clearer way, and split at the first junction |
+| **A on the base** → PATROL | complete full outer laps with periodic inner-track traversal; obey the two opposing centre signs | held, silent, untargetable |
+| **A again** → PURSUIT | freeze in place for five seconds, then pursue and ignore red signs (sirens) | immediately drive forward off the bank until the white road is sensed, pivot 90 degrees, broadcast position, and run the selected pursuit policy |
 | first capture (median ~60 s) | — | one stops, dark, stays on the track as an obstacle |
 | second capture (median ~8 s later) | — | — |
 | — | all-stop | — |
@@ -51,14 +50,12 @@ Five things about this shape are load-bearing, and each replaced a measured fail
   is CROSSING: wait for it. A rival in the box WITH a token is merely queued: compare
   tokens, do not wait — treating a queued rival as an occupant deadlocked every four-way
   meet, both cops holding for each other until the pursuit button rescued them.
-- **The cop circuits are synchronised on purpose** (`PATROL_OFFSET_JUNCTIONS` equals the
-  lap): the pair dives for the hub on the same junction count and meets at the four-way
-  stop from opposite spokes, once per circuit, live — 400/400 rehearsal runs produce the
-  meet. The two leave by **different** roads (the exit rotation skips a spoke the partner
-  occupies) and rejoin the loop **clockwise**, always, so patrol never manufactures a
-  head-on.
+- **The cop circuits are fixed and stateless.** Cop 1 repeats
+  `N→E→S→C→W→N`; cop 2 repeats `S→W→N→C→E→S`. They meet at the two opposing
+  signed approaches and turn onto different horizontal roads, so neither drives onto the
+  spoke occupied by the waiting cop.
 - **The stop is armed by position, confirmed by camera.** `at_sign_line` (the robot's own
-  estimate, against the baked `SIGN_AT_NODE` list) starts the stop; the HuskyLens
+  estimate, against the baked directional `SIGN_ON_DE` list) starts the stop; the HuskyLens
   confirms the red and will refine braking distance once its block-width API is captured
   and calibrated. A dead camera costs the visible reaction, not the traffic law.
 - **The split is one decision, at the first junction.** ROB_1 turns in through the
@@ -76,8 +73,13 @@ building is in the way.
 
 ## 2. The one structural decision
 
-`robot/rules.py` is the only decision logic in the project, written in the restricted
-MakeCode dialect (which is also valid CPython) and **imported directly by the simulator**.
+`robot/rules.py` is the deterministic decision fallback. `robot/policy.py` is the stable
+policy boundary used by both robot builds and the simulator, while
+`robot/policy_table.py` is replaceable data for a learned pursuit policy.
+
+The learned table controls only the next legal junction turn and requested speed. Missing,
+invalid, or closed-road actions fall back to `rules.py`; safety and physical control are
+never table actions.
 
 The alternative — a Python model of the policy plus a hand-transliterated robot version —
 was what the project had before, and it is the arrangement in which a simulator can report
@@ -206,9 +208,9 @@ old idea that robbers obeying a rule the cops ignore is what ends an equal-speed
 was never measured — the simulator never modelled it — so the chase is closed by the
 interception lead and the pincer instead, which are.
 
-The signed junctions ARE known to the code: `config → stop_sign → SIGN_NODES` is the
-hand-placed scenery list, baked into `SIGN_AT_NODE`, and it is what arms the stop when
-the camera cannot. Edit it to match the posts on the day and re-run `gen_rules`.
+The signed approaches ARE known to the code: `config → stop_sign → SIGN_APPROACHES`
+contains `N>C` and `S>C`, baked into `SIGN_ON_DE`, and it is what arms the stop when
+the camera cannot. Re-run `gen_rules` after changing the physical arrangement.
 
 ## 7. Robustness
 

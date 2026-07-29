@@ -43,7 +43,7 @@ def test_unpack_is_integer_and_exact():
     digits that went in, as ints, for every field of every packable message."""
     ns = fresh_proto()
     ok = True
-    for mtype in range(1, 8):
+    for mtype in range(1, 9):
         for rid in (0, 1, 2, 3, 4):
             for a in (0, 7, 15, 99):
                 for b in (0, 50, 99):
@@ -150,6 +150,15 @@ def test_halt_and_resume_are_distinct_types():
           len(set(types)) == 3)
 
 
+def test_fixed_wait_arrival_round_trip():
+    ns = fresh_proto()
+    packet = ns["pack_wait_arrival"](1, 543210)
+    check("fixed stop-arrival timestamp round-trips",
+          ns["msg_type"](packet) == ns["TYPE_WAIT"]
+          and ns["msg_id"](packet) == 1
+          and ns["msg_wait_arrival"](packet) == 543210)
+
+
 # --------------------------------------------------------------------------
 # 4. GARBAGE TOLERANCE
 # --------------------------------------------------------------------------
@@ -179,6 +188,7 @@ def main():
     test_wait_token_clamps()
     test_base_messages_round_trip()
     test_halt_and_resume_are_distinct_types()
+    test_fixed_wait_arrival_round_trip()
     test_garbage_does_not_crash_unpackers()
     print("\nRESULT: %s" % ("PASS" if not FAILURES else "FAIL"))
     for f in FAILURES:

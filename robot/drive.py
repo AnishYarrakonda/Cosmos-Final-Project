@@ -10,24 +10,26 @@
 #
 #   at boot     the operator declares the starting road on the buttons
 #   at junction my_de = TRANSITION[my_de][turn], my_frac = 0   <-- HARD RESET
-#   in between  my_frac = elapsed time * nominal speed / road length
+#   in between  wheel-speed feedback is integrated into distance / road length
 #
 # Junctions are absolute landmarks. Position snaps back to an exactly known
 # value every 2-6 seconds, so error cannot accumulate across the mat -- the
 # worst it can ever be is one road's worth, and then it is gone.
 #
-# There is deliberately NO encoder in any of this. The Maqueen extension has no
-# cumulative tick counter; the nearest thing, read_real_time_speed, is a RATE,
-# and an earlier version of this project differenced it and divided by a ticks
-# constant, which computes an acceleration and calls it a distance. Rather than
-# fix that arithmetic, the whole dependency is gone.
+# Maqueen exposes wheel speed rather than cumulative ticks. Integrating that
+# measured rate is valid odometry; junction detection then snaps accumulated
+# drift back to zero every road. If speed feedback is temporarily unavailable,
+# the commanded nominal speed is the bounded fallback for that sample.
 # ============================================================================
 
 my_de = 0
 my_frac = 0.0
 edge_start_ms = 0
 last_error_sign = 1
+last_line_error = 0.0
+filtered_line_error = 0.0
 lost_line_start = -1
+both_blue_since = -1
 is_lost = 0
 pending_turn = 1          # TURN_STRAIGHT
 cmd_speed_idx = 2         # SPD_CRUISE
@@ -43,6 +45,13 @@ pos_last_ms = 0
 #: has passed to have driven clear of it.
 junction_seen_clear = 1
 junction_deaf_until_ms = 0
+junction_streak = 0
+
+# Encoder sample shared by odometry and closed-loop speed control.
+next_odom_read_ms = 0
+last_measured_speed_in_s = 0.0
+new_speed_sample = 0
+speed_control_pct = 30.0
 
 
 def declare_start(default_de: number):
@@ -84,30 +93,14 @@ def set_cmd_speed(idx: number):
 
 
 def update_position():
-    """Integrate distance along the current road, and notice if we are lost.
+    """Integrate the V3 wheel-speed encoders and snap back at every junction.
 
-    THIS INTEGRATES; IT DOES NOT EXTRAPOLATE. The first version computed
-    frac = (now - edge_start) * SPEEDS[current] / L, which is only correct if
-    the robot has been doing the current speed for the whole road. It has not:
-    it slows for corners, halts for a stop sign, holds at the hub, and stops
-    dead for a wreck. Two consequences, both silent and both bad:
-
-      * a second spent stationary at the stop line was still paid out as seven
-        inches of road, so the position broadcast to everyone else ran ahead of
-        the car and kept running
-      * the moment cop_speed returned SPD_STOP the whole product went to zero
-        and the estimate JUMPED BACK to the start of the road -- the robot
-        announced, over the radio, that it had teleported backwards
-
-    Integrating at the speed actually commanded during each interval has neither
-    failure. The step is capped so a slow loop -- a HuskyLens read is tens of
-    milliseconds -- cannot be paid out as inches nobody drove.
-
-    LOST is now measured in distance rather than time, for the same reason: a
-    robot that spent thirty seconds waiting for a blocked lane to clear has not
-    missed a junction, it has been standing still.
+    Exact road dimensions are not required to drive: the line and junction
+    sensors own physical motion. Lengths only convert measured distance to the
+    radio fraction used for planning between landmarks.
     """
     global my_frac, is_lost, edge_in, pos_last_ms
+    global next_odom_read_ms, last_measured_speed_in_s, new_speed_sample
     now = hal_millis()
     dt = now - pos_last_ms
     pos_last_ms = now
@@ -115,7 +108,22 @@ def update_position():
         dt = 0
     if dt > POS_MAX_STEP_MS:
         dt = POS_MAX_STEP_MS
-    edge_in = edge_in + (dt / 1000.0) * SPEEDS[cmd_speed_idx]
+    if now >= next_odom_read_ms:
+        next_odom_read_ms = now + ODOM_POLL_MS
+        speeds = hal_read_wheel_speeds()
+        average_cm_s = (abs(speeds[0]) + abs(speeds[1])) / 2.0
+        magnitude = abs(hal_last_left_pct) + abs(hal_last_right_pct)
+        forward = hal_last_left_pct + hal_last_right_pct
+        ratio = 0.0
+        if magnitude > 0 and forward > 0:
+            ratio = forward / magnitude
+        last_measured_speed_in_s = average_cm_s * ratio / 2.54
+        new_speed_sample = 1
+    distance_speed = last_measured_speed_in_s
+    if (abs(hal_last_left_pct) + abs(hal_last_right_pct) <= 0
+            or hal_last_left_pct + hal_last_right_pct <= 0):
+        distance_speed = 0.0
+    edge_in = edge_in + (dt / 1000.0) * distance_speed
 
     L = DE_LEN[my_de]
     if L <= 0.0:
@@ -131,6 +139,27 @@ def update_position():
         is_lost = 1
     else:
         is_lost = 0
+
+
+def speed_pct_for_command():
+    """Encoder feedback that turns a policy speed index into motor percent."""
+    global speed_control_pct, new_speed_sample
+    if cmd_speed_idx == SPD_STOP:
+        speed_control_pct = 0
+        new_speed_sample = 0
+        return 0
+    if speed_control_pct < SPEED_PCT_MIN:
+        speed_control_pct = SPEED_PCT[cmd_speed_idx]
+    if new_speed_sample == 1:
+        error_cm_s = (
+            SPEEDS[cmd_speed_idx] - last_measured_speed_in_s) * 2.54
+        speed_control_pct = speed_control_pct + SPEED_KP_PCT * error_cm_s
+        new_speed_sample = 0
+    if speed_control_pct < SPEED_PCT_MIN:
+        speed_control_pct = SPEED_PCT_MIN
+    if speed_control_pct > SPEED_PCT_MAX:
+        speed_control_pct = SPEED_PCT_MAX
+    return speed_control_pct
 
 
 def anchor_at(de: number, frac: number):
@@ -149,23 +178,16 @@ def anchor_at(de: number, frac: number):
 
 
 def bar_on_junction(line_vals: List[number]):
-    """Raw sensor answer: all five over tape at once.
-
-    That is what a crossing looks like from underneath -- the road you are on
-    plus the road going across it, and the bar is wide enough to see both. It is
-    also what a full-width bar of tape looks like, which is why each of the four
-    T-junctions on the loop needs a short stub of tape on the OUTSIDE, opposite
-    its spoke. Without one, a robot driving round the loop sees the spoke join
-    from one side only, three sensors light instead of five, and it goes past the
-    junction without ever knowing it was there. Nothing else re-anchors position,
-    so that one missing inch of tape loses the whole demo.
-    """
+    """Broad printed junction: at least four of the five sensors see white."""
     i = 0
+    count = 0
     while i < NUM_LINE_SENSORS:
-        if line_vals[i] == 0:
-            return 0
+        if line_vals[i] == 1:
+            count = count + 1
         i = i + 1
-    return 1
+    if count >= 4:
+        return 1
+    return 0
 
 
 def at_junction(line_vals: List[number]):
@@ -182,16 +204,21 @@ def at_junction(line_vals: List[number]):
     crossing. Clearance alone is wrong when a pivot leaves the bar half on the
     band, flickering, and re-arms on a single dropout.
     """
-    global junction_seen_clear
+    global junction_seen_clear, junction_streak
     raw = bar_on_junction(line_vals)
     if raw == 0:
+        junction_streak = 0
         junction_seen_clear = 1
         return 0
     if junction_seen_clear == 0:
         return 0
     if hal_millis() < junction_deaf_until_ms:
         return 0
-    return 1
+    junction_streak = junction_streak + 1
+    if junction_streak >= JUNCTION_CONFIRM_FRAMES:
+        junction_streak = 0
+        return 1
+    return 0
 
 
 def line_is_lost(line_vals: List[number]):
@@ -236,6 +263,44 @@ def pivot_in_place(sign: number, ms: number):
     hal_stop()
 
 
+def physical_turn_for(de: number, logical_turn: number):
+    # The Four-Loop print pinches at TOP and BOTTOM. Continuing around the rim
+    # is logically straight in the graph but physically a cusp pivot.
+    if logical_turn == TURN_STRAIGHT:
+        if de == 2 or de == 6:
+            return TURN_LEFT
+        if de == 1 or de == 5:
+            return TURN_RIGHT
+    return logical_turn
+
+
+def sensor_pivot(turn: number):
+    """Pivot until the middle sensor leaves the old road and finds the exit."""
+    direction = -1
+    if turn == TURN_RIGHT:
+        direction = 1
+    started = hal_millis()
+    saw_blue = 0
+    centred = 0
+    while hal_millis() - started < SENSOR_TURN_MAX_MS:
+        if direction < 0:
+            hal_motors(0 - SENSOR_TURN_PCT, SENSOR_TURN_PCT)
+        else:
+            hal_motors(SENSOR_TURN_PCT, 0 - SENSOR_TURN_PCT)
+        elapsed = hal_millis() - started
+        vals = hal_read_line()
+        if elapsed >= SENSOR_TURN_MIN_MS:
+            if vals[2] == 0:
+                saw_blue = 1
+                centred = 0
+            elif saw_blue == 1:
+                centred = centred + 1
+                if centred >= SENSOR_TURN_CONFIRM:
+                    break
+        hal_pause(10)
+    hal_stop()
+
+
 def take_junction(turn: number):
     """EXECUTE a turn, then re-anchor the position estimate. This is the moment
     all accumulated timing error is discarded.
@@ -255,17 +320,19 @@ def take_junction(turn: number):
         out = turn_result(my_de, turn)
     if out == -1:
         return
-    if turn == TURN_RIGHT:
-        pivot_in_place(1, TURN_90_MS)
-    elif turn == TURN_LEFT:
-        pivot_in_place(-1, TURN_90_MS)
-    elif turn == TURN_UTURN:
+    physical_turn = physical_turn_for(my_de, turn)
+
+    # Move the axle, rather than only the forward sensor bar, into the crossing.
+    hal_stop()
+    hal_pause(JUNCTION_BRAKE_MS)
+    hal_motors(JUNCTION_ENTRY_PCT, JUNCTION_ENTRY_PCT)
+    hal_pause(JUNCTION_CENTER_MS)
+    hal_stop()
+
+    if physical_turn == TURN_RIGHT or physical_turn == TURN_LEFT:
+        sensor_pivot(physical_turn)
+    elif physical_turn == TURN_UTURN:
         pivot_in_place(1, UTURN_PIVOT_MS)
-    else:
-        # Straight on. Still settle, so the crossing is read once and not three
-        # times as the bar clears it, but there is nothing to swing.
-        hal_stop()
-        hal_pause(JUNCTION_BRAKE_MS)
     anchor_at(out, 0.0)
     # Standing on the crossing we just took. Deaf until we have driven off it.
     junction_seen_clear = 0
@@ -292,27 +359,43 @@ def do_uturn():
 
 
 def join_from_bank(exit_de: number):
-    """Drive off the building, onto the line, and TURN TO FACE THE WAY CHOSEN.
-
-    The robber is parked on the bank with its nose pointing at the road, so
-    driving forward puts it ACROSS the road, not along it. The turn is not
-    optional and it was missing: the first version drove forward, declared
-    itself on directed edge `exit_de`, and handed over to the line follower --
-    which found five sensors on tape at once, called it a junction, and turned
-    at random. Whichever way it ended up facing, the position it broadcast said
-    otherwise, and every cop planned against a robber that was not there.
-
-    Which way to swing depends only on how the car was parked, so it is one
-    configured sign rather than something derived from a drawing.
-    """
+    """Drive forward until the real white road is found, then turn onto it."""
     global junction_seen_clear, junction_deaf_until_ms
     sign = BANK_EXIT_TURN_SIGN
     if exit_de != BANK_DE:
         sign = -sign
-    set_cmd_speed(SPD_CRUISE)
-    hal_motors(SPEED_PCT[SPD_CRUISE], SPEED_PCT[SPD_CRUISE])
-    hal_pause(BANK_EXIT_MS)
-    pivot_in_place(sign, TURN_90_MS)
+
+    started = hal_millis()
+    confirmed = 0
+    while hal_millis() - started < BANK_SEARCH_MAX_MS:
+        hal_motors(JUNCTION_ENTRY_PCT, JUNCTION_ENTRY_PCT)
+        vals = hal_read_line()
+        white_count = 0
+        i = 0
+        while i < NUM_LINE_SENSORS:
+            if vals[i] == 1:
+                white_count = white_count + 1
+            i = i + 1
+        if white_count >= 2:
+            confirmed = confirmed + 1
+            if confirmed >= BANK_LINE_CONFIRM_FRAMES:
+                break
+        else:
+            confirmed = 0
+        hal_pause(10)
+    if confirmed < BANK_LINE_CONFIRM_FRAMES:
+        hal_stop()
+        return 0
+
+    # The sensor bar reaches the road before the axle.
+    hal_motors(JUNCTION_ENTRY_PCT, JUNCTION_ENTRY_PCT)
+    hal_pause(JUNCTION_CENTER_MS)
+    hal_stop()
+    if sign >= 0:
+        sensor_pivot(TURN_RIGHT)
+    else:
+        sensor_pivot(TURN_LEFT)
+
     frac = BANK_FRAC
     if exit_de != BANK_DE:
         # Same physical spot walked the other way, so the fraction mirrors.
@@ -322,42 +405,66 @@ def join_from_bank(exit_de: number):
     # junction gets, for the same reason.
     junction_seen_clear = 0
     junction_deaf_until_ms = hal_millis() + JUNCTION_CLEAR_MS
+    return 1
 
 
 def follow_line(line_vals: List[number], speed_pct: number):
-    """Proportional steering. Returns nothing; commands the motors directly."""
-    global last_error_sign, lost_line_start
+    """Smoothed five-sensor centroid for the white road on navy."""
+    global last_error_sign, last_line_error, filtered_line_error
+    global lost_line_start, both_blue_since
     now = hal_millis()
+    vals = hal_read_line_analog()
+    weighted = 0.0
+    total = 0.0
+    i = 0
+    while i < NUM_LINE_SENSORS:
+        w = vals[i] - WHITE_MIN
+        if w < 0:
+            w = 0
+        weighted = weighted + (i - 2) * w
+        total = total + w
+        i = i + 1
 
-    if line_is_lost(line_vals):
-        if lost_line_start == -1:
-            lost_line_start = now
-        if now - lost_line_start > LOST_LINE_MS:
-            # Sweep back toward whichever side the line was last seen on.
-            if last_error_sign >= 0:
-                hal_motors(PIVOT_RECOVERY_PCT, -PIVOT_RECOVERY_PCT)
-            else:
-                hal_motors(-PIVOT_RECOVERY_PCT, PIVOT_RECOVERY_PCT)
-            return
+    if total >= LINE_MIN_SIGNAL:
+        lost_line_start = -1
+        both_blue_since = -1
+        measured = weighted / total
+        filtered_line_error = (
+            filtered_line_error * (1.0 - LINE_FILTER_NEW)
+            + measured * LINE_FILTER_NEW)
+        last_line_error = filtered_line_error
+        if filtered_line_error > 0.05:
+            last_error_sign = 1
+        elif filtered_line_error < -0.05:
+            last_error_sign = -1
+        correction = ANALOG_KP * filtered_line_error
+        left = speed_pct + correction
+        right = speed_pct - correction
+        maximum = speed_pct + 8
+        if maximum > SPEED_PCT_MAX:
+            maximum = SPEED_PCT_MAX
+        if left < SPEED_PCT_MIN:
+            left = SPEED_PCT_MIN
+        if right < SPEED_PCT_MIN:
+            right = SPEED_PCT_MIN
+        if left > maximum:
+            left = maximum
+        if right > maximum:
+            right = maximum
+        hal_motors(left, right)
+        return
+
+    # Thin blue grid stripe: keep the previous heading long enough to cross it.
+    if both_blue_since < 0:
+        both_blue_since = now
+    if now - both_blue_since <= BLUE_CROSS_MS:
         hal_motors(speed_pct, speed_pct)
         return
 
-    lost_line_start = -1
-    err = line_error(line_vals)
-    if err >= 0.0:
-        last_error_sign = 1
+    # True loss: slow pivot toward the most recent side of the road.
+    if lost_line_start < 0:
+        lost_line_start = now
+    if last_error_sign >= 0:
+        hal_motors(SENSOR_TURN_PCT, 0 - SENSOR_TURN_PCT)
     else:
-        last_error_sign = -1
-
-    turn_term = KP * err
-    left = speed_pct + turn_term
-    right = speed_pct - turn_term
-    if left > 100:
-        left = 100
-    if left < -100:
-        left = -100
-    if right > 100:
-        right = 100
-    if right < -100:
-        right = -100
-    hal_motors(left, right)
+        hal_motors(0 - SENSOR_TURN_PCT, SENSOR_TURN_PCT)

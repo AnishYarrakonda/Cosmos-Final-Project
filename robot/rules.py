@@ -80,13 +80,13 @@ N_ROBOTS = 4
 
 # Edge lengths in inches, indexed by EDGE id (not directed edge).
 EDGE_LEN = [
-    28.8250, 28.8250, 28.8250, 28.8250, 12.0000, 12.0000, 18.5500, 18.5500,
+    28.8250, 28.8250, 28.8250, 28.8250, 18.5500, 18.5500, 12.0000, 12.0000,
 ]
 
 # DE_LEN[de] -- same lengths keyed by directed edge, so no shifting at runtime.
 DE_LEN = [
     28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250, 28.8250,
-    12.0000, 12.0000, 12.0000, 12.0000, 18.5500, 18.5500, 18.5500, 18.5500,
+    18.5500, 18.5500, 18.5500, 18.5500, 12.0000, 12.0000, 12.0000, 12.0000,
 ]
 
 # TRANSITION_FLAT[de * 4 + turn] -> resulting directed edge, or -1 if no road.
@@ -125,9 +125,9 @@ DE_REVERSE = [
 # inches, from Floyd-Warshall over the 5 nodes. This is what makes a geodesic
 # distance computable on a micro:bit with no graph search at runtime.
 NODE_DIST_FLAT = [
-    0.0000, 28.8250, 24.0000, 28.8250, 12.0000, 28.8250, 0.0000, 28.8250,
-    37.1000, 18.5500, 24.0000, 28.8250, 0.0000, 28.8250, 12.0000, 28.8250,
-    37.1000, 28.8250, 0.0000, 18.5500, 12.0000, 18.5500, 12.0000, 18.5500,
+    0.0000, 28.8250, 37.1000, 28.8250, 18.5500, 28.8250, 0.0000, 28.8250,
+    24.0000, 12.0000, 37.1000, 28.8250, 0.0000, 28.8250, 18.5500, 28.8250,
+    24.0000, 28.8250, 0.0000, 12.0000, 18.5500, 12.0000, 18.5500, 12.0000,
     0.0000,
 ]
 
@@ -146,12 +146,12 @@ PATROL_TURN = [
 
 # Commandable speeds in inches/second, indexed by SPD_*.
 SPEEDS = [
-    0.0000, 3.9000, 7.1000, 9.8000,
+    0.0000, 3.1500, 5.5100, 7.8700,
 ]
 # Motor percentages that produce those speeds. UNCALIBRATED -- measure and set.
 SPEED_PCT = [0, 30, 55, 90]
 
-CAPTURE_RADIUS_IN = 18.0000
+CAPTURE_RADIUS_IN = 12.0000
 # A captured robber CLOSES its road. This is the berth given to the wreck.
 CORPSE_CLEAR_IN = 6.5000
 # Body clearance, mirrored here so corpse_bars can ask whether a wreck is
@@ -160,29 +160,30 @@ COLLISION_DIST_IN = 7.0822
 CAPTURE_HOLD_MS = 500
 COPS_REQUIRED_FOR_CAPTURE = 2
 
-# The patrol plan: full outer laps (one lap = this many rim junctions, derived
-# from the topology) alternating with circuits through the hub. Cop 2's FIRST
-# circuit comes after the offset instead of a full lap, staggering the pair so
-# the four-way stop actually gets two vehicles at it.
+# Patrol route metadata retained for config/report compatibility.
 PATROL_LAP_JUNCTIONS = 4
 PATROL_OFFSET_JUNCTIONS = 4
+COP_PURSUIT_PAUSE_MS = 5000
 
-# Stop signs. The ONLY thing the HuskyLens is used for. SIGN_AT_NODE[node] = 1
-# when a physical sign stands at that junction -- hand-placed scenery, edit
-# config -> stop_sign -> SIGN_NODES to match the mat, then re-run gen_rules.
-SIGN_AT_NODE = [1, 1, 1, 1, 1]
+# Stop signs are directional approaches. SIGN_ON_DE[de] = 1 only when the
+# robot is travelling toward a sign that faces it. SIGN_AT_NODE is derived
+# for junction occupancy/queue handling; it does NOT make every approach stop.
+SIGN_ON_DE = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0]
+SIGN_AT_NODE = [0, 0, 0, 0, 1]
 STOP_LINE_IN = 8.0000
 STOP_SLOW_IN = 9.8400
 SIGN_VIS_IN = 14.0000
-STOP_HOLD_MS = 1000
+STOP_HOLD_MS = 2000
 STOP_CLEAR_IN = 8.0000
 # Right-of-way: first to stop goes first, compared as wait tokens in the
 # position broadcasts. Relative durations, so no shared clock is needed.
-WAIT_TOK_MS = 200
+WAIT_TOK_MS = 250
+ARRIVAL_TOKEN_MS = 100
+ARRIVAL_TIE_TOKENS = 3
 
 # Patrol gap keeping, radio positions only. Follower stops, head-on slows.
-GAP_SLOW_IN = 18.0000
-GAP_HOLD_IN = 10.0000
+GAP_SLOW_IN = 15.7500
+GAP_HOLD_IN = 11.8100
 
 # The robbers' breakout gate: armed by the pursuit broadcast, they leave when
 # the bank exit has been clear this long, or when patience runs out. The gate
@@ -207,14 +208,14 @@ ROBBER_SCATTER_ENABLE = 1
 ROBBER_SCATTER_IN = 30.0000
 
 # Below this separation a cop eases off so it does not shunt the robber along.
-COP_EASE_IN = 14.0000
+COP_EASE_IN = 9.0000
 # Beyond this, cop 2 takes an approach road that cop 1 is not using.
 PINCER_MIN_IN = 36.0000
 # Cop separation below which cop 2 refuses cop 1's road. The symmetry breaker.
 COP_BUNCH_IN = 24.0000
 # Inches up the road ahead of the robber each cop aims. Cop 1 tails, cop 2 cuts off.
 COP_1_LEAD_IN = 0.0000
-COP_2_LEAD_IN = 26.0000
+COP_2_LEAD_IN = 14.0000
 
 # How long it takes to CHANGE DIRECTION. A differential-drive car on a single
 # line cannot round a corner: at a crossing it halts, settles, pivots in place
@@ -251,19 +252,40 @@ NUM_LINE_SENSORS = 5
 LINE_TAPE_VALUE = 0
 POS_MAX_STEP_MS = 400
 KP = 18.0000
+ANALOG_KP = 12.0000
+ANALOG_KD = 8.0000
+ANALOG_MIN_CONTRAST = 150
+WHITE_MIN = 3333
+LINE_FILTER_NEW = 0.3500
+LINE_MIN_SIGNAL = 120
+BLUE_CROSS_MS = 260
+JUNCTION_CONFIRM_FRAMES = 3
+JUNCTION_ENTRY_PCT = 25
+JUNCTION_CENTER_MS = 450
+SENSOR_TURN_PCT = 17
+SENSOR_TURN_MIN_MS = 180
+SENSOR_TURN_MAX_MS = 3000
+SENSOR_TURN_CONFIRM = 3
+BANK_SEARCH_MAX_MS = 5000
+BANK_LINE_CONFIRM_FRAMES = 3
+ODOM_POLL_MS = 250
+SPEED_KP_PCT = 1.0000
+SPEED_PCT_MIN = 15
+SPEED_PCT_MAX = 43
 ESTOP_DIST_CM = 4.00
 COLLISION_AVOID_CM = 6.00
 LOST_LINE_MS = 700
 PIVOT_RECOVERY_PCT = 35
 LOST_EDGE_FACTOR = 2.50
 # Sensor side of the stop sign. The geometry is up with STOP_LINE_IN.
-STOP_SIGN_HOLD_MS = 1000
+STOP_SIGN_HOLD_MS = 2000
 STOP_SIGN_LOCKOUT_MS = 2500
 # Camera ranging: distance in inches = SIGN_CAL_K / red block width in px.
 # UNCALIBRATED until measured on the real sign; unused until the block-width
 # API spelling is captured from the real editor.
 SIGN_CAL_K = 320.0000
 SIGN_MIN_WIDTH_PX = 5
+HUSKY_POLL_MS = 300
 RED_LEARNED_ID = 1
 HUSKYLENS_MAX_ID = 8
 REROUTE_HOLD_MS = 6000
@@ -970,134 +992,49 @@ def hub_exit_turn(me: number, my_de: number, w_de: List[number], w_frac: List[nu
 # PATROL PLAN
 # ----------------------------------------------------------------------------
 #
-# Patrol is indefinite -- it ends when a person presses the button on the base,
-# not when a lap counter says so -- and it has to LOOK like a patrol: outer
-# laps alternating with circuits through the central junction, entering and
-# leaving the hub by different spokes on successive circuits, so over a minute
-# the pair covers the whole city instead of wearing a groove in the rim.
-#
-# All state is per-cop, in flat lists indexed by `me`, because the simulator
-# imports this one module for every agent at once. Counters advance ONLY when
-# my_de has changed since the last call for that cop: the robot asks once per
-# junction but the simulator asks every 200 ms decision, and without the guard
-# the plan would burn a lap's worth of junctions per second of driving.
-
-PP_LAST_DE = [-1, -1]
-PP_MODE = [0, 0]
-PP_COUNT = [0, 0]
-PP_NEXT = [PATROL_LAP_JUNCTIONS, PATROL_OFFSET_JUNCTIONS]
-PP_ROT = [0, 2]
-
-#: Scratch for the hub-exit rotation. Fixed size: a junction has at most
-#: N_TURNS - 1 exits once the U-turn is excluded.
-PP_CAND = [-1, -1, -1]
+# Both cops must complete the entire outer loop before an inner road is legal.
+# State is indexed by cop id so this same implementation runs in the simulator
+# (both agents in one process) and in each independently flashed micro:bit.
+patrol_outer_count = [0, 0]
+patrol_last_de = [-1, -1]
+patrol_rejoining = [0, 0]
 
 
 def patrol_plan_reset():
-    """Restore the patrol plan to its power-on state. A robot gets this for
-    free at boot; the simulator runs hundreds of demos through one loaded
-    module and must call it per episode, or cop 2's early first circuit -- and
-    every rotation seed -- happens exactly once per process."""
-    PP_LAST_DE[0] = -1
-    PP_LAST_DE[1] = -1
-    PP_MODE[0] = 0
-    PP_MODE[1] = 0
-    PP_COUNT[0] = 0
-    PP_COUNT[1] = 0
-    PP_NEXT[0] = PATROL_LAP_JUNCTIONS
-    PP_NEXT[1] = PATROL_OFFSET_JUNCTIONS
-    PP_ROT[0] = 0
-    PP_ROT[1] = 2
-
-
-def hub_rotation_turn(me: number, my_de: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
-    """The hub exit for this circuit: the PP_ROT[me]-th of the legal, open,
-    unoccupied exits, advancing the rotation so the NEXT circuit leaves by a
-    different spoke. Seeded differently per cop, so the two cops work
-    different halves of the city from the first circuit.
-
-    Falls back to hub_exit_turn -- furthest-from-partner, the chase's own exit
-    rule -- when every exit is occupied or barred, which also inherits its
-    "straight beats stopping in the junction" last resort."""
-    n = 0
-    t = 0
-    while t < N_TURNS:
-        if t != TURN_UTURN:
-            out = TRANSITION_FLAT[my_de * N_TURNS + t]
-            if out != -1:
-                if turn_is_barred(out, bars) == 0:
-                    if edge_is_occupied(DE_EDGE[out], me, w_de, w_ok) == 0:
-                        PP_CAND[n] = t
-                        n = n + 1
-        t = t + 1
-    if n == 0:
-        return hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars)
-    pick = PP_CAND[PP_ROT[me] % n]
-    PP_ROT[me] = PP_ROT[me] + 1
-    if PP_ROT[me] > 8:
-        PP_ROT[me] = 0
-    return pick
+    patrol_outer_count[0] = 0
+    patrol_outer_count[1] = 0
+    patrol_last_de[0] = -1
+    patrol_last_de[1] = -1
+    patrol_rejoining[0] = 0
+    patrol_rejoining[1] = 0
 
 
 def patrol_plan_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], bars: List[number]):
-    """Which way a patrolling cop turns: laps alternating with hub circuits.
-
-    Mode 0 (lap): follow the outer loop. Every NEW rim road entered counts one
-    junction crossed; at PP_NEXT[me] crossings, take the turn into the hub at
-    the next junction that has one, and switch to mode 1.
-
-    Mode 1 (circuit): on the spoke into the hub -- stop-sign rules apply on
-    the way, they live elsewhere -- then leave by the rotating exit, and on
-    the spoke out, rejoin the loop at the rim and start counting a fresh lap.
-
-    Cop 2's FIRST circuit comes early (PATROL_OFFSET_JUNCTIONS instead of a
-    full lap), which staggers the pair so both visit the hub within a lap of
-    each other without arriving as a convoy. After that both run full laps
-    between circuits.
-    """
+    """Full outer lap, one safe centre transaction, then repeat."""
     my_de = w_de[me]
-    if my_de != PP_LAST_DE[me]:
-        PP_LAST_DE[me] = my_de
-        if PP_MODE[me] == 0:
-            if DE_HEAD[my_de] != NODE_HUB:
-                if DE_TAIL[my_de] != NODE_HUB:
-                    PP_COUNT[me] = PP_COUNT[me] + 1
+    if patrol_last_de[me] == -1:
+        patrol_last_de[me] = my_de
+        if my_de < 8:
+            patrol_outer_count[me] = 1
+    elif patrol_last_de[me] != my_de:
+        patrol_last_de[me] = my_de
+        if my_de < 8:
+            if patrol_rejoining[me] == 1:
+                patrol_outer_count[me] = 1
+                patrol_rejoining[me] = 0
+            else:
+                patrol_outer_count[me] = patrol_outer_count[me] + 1
 
-    if PP_MODE[me] == 1:
-        if DE_HEAD[my_de] == NODE_HUB:
-            return hub_rotation_turn(me, my_de, w_de, w_frac, w_ok, bars)
-        if DE_TAIL[my_de] == NODE_HUB:
-            PP_MODE[me] = 0
-            PP_COUNT[me] = 0
-            PP_NEXT[me] = PATROL_LAP_JUNCTIONS
-            # Rejoin the loop CLOCKWISE (direction 0), whichever spoke this is.
-            # Both cops circulating the same way round is what keeps patrol from
-            # manufacturing head-on meetings mid-arc -- rejoining "whichever way
-            # the table likes" sent one cop against the flow after a circuit and
-            # the pair crawled into each other's bumpers on the rim.
-            t = 0
-            while t < N_TURNS:
-                if t != TURN_UTURN:
-                    out = TRANSITION_FLAT[my_de * N_TURNS + t]
-                    if out != -1:
-                        if DE_HEAD[out] != NODE_HUB:
-                            if DE_TAIL[out] != NODE_HUB:
-                                if DE_DIR[out] == 0:
-                                    if turn_is_barred(out, bars) == 0:
-                                        return t
-                t = t + 1
-            return patrol_turn_avoiding(my_de, bars)
-        # On an arc in circuit mode: the hub-bound turn fell through last
-        # junction (barred spoke, most likely). Keep looking for a way in.
-        return inbound_turn(my_de, bars)
+    if DE_HEAD[my_de] == NODE_HUB:
+        patrol_rejoining[me] = 1
+        return hub_exit_turn(me, my_de, w_de, w_frac, w_ok, bars)
 
-    if PP_COUNT[me] >= PP_NEXT[me]:
-        t = inbound_turn(my_de, bars)
-        out = turn_result(my_de, t)
-        if out != -1:
-            if DE_HEAD[out] == NODE_HUB:
-                PP_MODE[me] = 1
-        return t
+    if my_de < 8:
+        if patrol_outer_count[me] >= PATROL_LAP_JUNCTIONS:
+            return inbound_turn(my_de, bars)
+        return patrol_turn_avoiding(my_de, bars)
+
+    # Outbound centre spoke: rejoin clockwise at the rim.
     return patrol_turn_avoiding(my_de, bars)
 
 
@@ -1109,11 +1046,10 @@ def dist_to_next_node(de: number, frac: number):
 def at_sign_line(de: number, frac: number):
     """1 when this robot has reached the stop line at a SIGNED junction.
 
-    Signs live at junctions, listed per node in SIGN_AT_NODE (baked from
-    config -> signs). A road heading into an unsigned junction never has a
-    line to stop at, however close the junction is.
+    Signs face particular incoming roads. A robot on any other approach passes
+    the same junction freely.
     """
-    if SIGN_AT_NODE[DE_HEAD[de]] == 0:
+    if SIGN_ON_DE[de] == 0:
         return 0
     if dist_to_next_node(de, frac) > STOP_LINE_IN:
         return 0
@@ -1253,6 +1189,35 @@ def right_of_way_hold(me: number, w_de: List[number], w_frac: List[number], w_ok
     return 0
 
 
+def right_of_way_hold_fixed(me: number, w_de: List[number],
+                            w_frac: List[number], w_ok: List[number],
+                            w_wait: List[number],
+                            w_arrival: List[number], held_ms: number,
+                            my_arrival: number):
+    """Race-free hardware arbitration using one fixed arrival timestamp."""
+    if held_ms < STOP_HOLD_MS:
+        return 1
+    node = DE_HEAD[w_de[me]]
+    i = 0
+    while i < N_ROBOTS:
+        if i != me and w_ok[i] == 1:
+            if w_wait[i] == 0:
+                if in_node_box(node, w_de[i], w_frac[i]) == 1:
+                    return 1
+            elif DE_HEAD[w_de[i]] == node:
+                difference = w_arrival[i] - my_arrival
+                if difference < 0:
+                    if 0 - difference > ARRIVAL_TIE_TOKENS:
+                        return 1
+                absolute = difference
+                if absolute < 0:
+                    absolute = 0 - absolute
+                if absolute <= ARRIVAL_TIE_TOKENS and i < me:
+                    return 1
+        i = i + 1
+    return 0
+
+
 def escape_turn(my_de: number, w_de: List[number], w_frac: List[number], w_dead: List[number]):
     """Every road out is shut. Take the one that puts the most road between me
     and the nearest wreck.
@@ -1290,8 +1255,7 @@ def escape_turn(my_de: number, w_de: List[number], w_frac: List[number], w_dead:
 def cop_turn(me: number, w_de: List[number], w_frac: List[number], w_ok: List[number], w_dead: List[number], target: number, phase: number, bars: List[number]):
     """Which way this cop turns at the junction it is arriving at.
 
-    PATROL  -- run the patrol plan: outer laps alternating with circuits
-               through the hub, spokes rotating between visits.
+    PATROL  -- follow this cop's fixed five-road circuit through the hub.
     PURSUIT -- cop 1 takes the shortest road to the target. Cop 2 takes the
                shortest road that is NOT cop 1's, so the two of them arrive
                from different directions instead of nose to tail.
@@ -1455,6 +1419,8 @@ def cop_speed(me: number, w_de: List[number], w_frac: List[number], w_ok: List[n
         cap = cop_gap_speed_cap(me, w_de, w_frac, w_ok)
         if cap != -1:
             return cap
+        if w_de[me] >= 8:
+            return SPD_SLOW
         return SPD_CRUISE
     if target == -1:
         return SPD_CRUISE

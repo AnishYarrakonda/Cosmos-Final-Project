@@ -60,6 +60,7 @@ import random                     # noqa: E402
 
 import rules                      # noqa: E402  -- robot/rules.py, the shipped logic
 from sim import config            # noqa: E402
+from sim import policy_runtime as policy  # noqa: E402
 
 N_AGENTS = rules.N_ROBOTS
 COPS = (rules.ID_COP_1, rules.ID_COP_2)
@@ -119,6 +120,7 @@ class Demo(object):
         # Per-cop patrol-plan state lives in the rules module (the robots keep
         # it across their whole boot); a fresh episode is a fresh boot.
         rules.patrol_plan_reset()
+        policy.reset()
 
         self.de = [0] * N_AGENTS
         self.s = [0.0] * N_AGENTS          # inches travelled from the tail node
@@ -150,7 +152,8 @@ class Demo(object):
 
         # Timeline bookkeeping.
         self.stop_since = [-1] * N_AGENTS      # decision this robot STOPPED at a sign line
-        self.wait_tok = [0] * N_AGENTS         # the token each robot is broadcasting
+        self.wait_tok = [0] * N_AGENTS         # 1 while stopped at a stop line
+        self.arrival_tok = [0] * N_AGENTS      # fixed mission-time arrival token
         self.sign_lockout_until = [0] * N_AGENTS  # decision the sign lockout expires
         self.clear_streak = [0] * N_AGENTS     # armed robbers: consecutive clear reads
         self.t_pursuit = None                  # when the operator pressed the button
@@ -307,44 +310,33 @@ class Demo(object):
             rules.set_open_roads(rules.corpse_bars(w_de, w_frac, w_dead))
 
             if i in ROBBERS and not self.released[i]:
-                # ARMED by the button, released by its own judgement. This is a
-                # parity mirror of robber_main's waiting loop: same predicate
-                # (rules.robber_breakout_clear, about the BANK, so both robbers
-                # get one answer), same streak hysteresis, same patience clock,
-                # evaluated at the same 5 Hz cadence.
+                # The pursuit button launches both robbers immediately. The
+                # hardware then searches forward for the white road; the sim
+                # charges the configured bank manoeuvre duration.
                 if self.phase == rules.PHASE_PURSUIT:
-                    # Tests (and any future trigger) may set the phase directly
-                    # without going through the timeline; a pursuit with no
-                    # recorded press is a press happening now.
                     if self.t_pursuit is None:
                         self.t_pursuit = self.t
-                    if rules.robber_breakout_clear(w_de, w_frac, w_ok) == 1:
-                        self.clear_streak[i] += 1
-                    else:
-                        self.clear_streak[i] = 0
-                    armed_ms = int((self.t - self.t_pursuit) * 1000.0)
-                    if rules.robber_breakout(self.clear_streak[i], armed_ms) == 1:
-                        self.released[i] = True
-                        # Which way it noses onto the line is chosen NOW, at the
-                        # start of the exit manoeuvre, not when the manoeuvre
-                        # ends: the swing out of the building is the robot
-                        # committing to a direction, and the renderer has to know
-                        # where the nose is going to end up to draw it getting
-                        # there.
-                        want = rules.robber_exit_de(i, w_de, w_frac, w_ok)
-                        if want != self.de[i]:
-                            L = rules.DE_LEN[self.de[i]]
-                            self.de[i] = want
-                            self.s[i] = min(L, max(0.0, L - self.s[i]))
-                        if self.t_alarm is None:
-                            self.t_alarm = self.t
+                    self.released[i] = True
+                    want = rules.robber_exit_de(i, w_de, w_frac, w_ok)
+                    if want != self.de[i]:
+                        L = rules.DE_LEN[self.de[i]]
+                        self.de[i] = want
+                        self.s[i] = min(L, max(0.0, L - self.s[i]))
+                    if self.t_alarm is None:
+                        self.t_alarm = self.t
                 self.pending_turn[i] = rules.TURN_STRAIGHT
                 self.target_v[i] = 0.0
                 continue
 
             if i in COPS:
-                turn = rules.cop_turn(i, w_de, w_frac, w_ok, w_dead, self.target, self.phase, bar)
-                spd = rules.cop_speed(i, w_de, w_frac, w_ok, w_dead, self.target, self.phase)
+                turn = policy.cop_turn(i, w_de, w_frac, w_ok, w_dead,
+                                       self.target, self.phase, bar)
+                spd = policy.cop_speed(i, w_de, w_frac, w_ok, w_dead,
+                                       self.target, self.phase)
+                if (self.phase == rules.PHASE_PURSUIT
+                        and self.t_pursuit is not None
+                        and self.t < self.t_pursuit + config.COP_PURSUIT_PAUSE_S):
+                    spd = rules.SPD_STOP
                 # The stop sign, at ANY signed junction, PATROL only. On the mat
                 # the HuskyLens confirms the red; here the geometry says the same
                 # thing -- an assumed IDEAL detector, deliberately not a noise
@@ -366,16 +358,20 @@ class Demo(object):
                     # which is not a stop and does not look like one.
                     if self.v[i] < config.BLOCKED_SPEED_IN_S:
                         self.stop_since[i] = self.decision
+                        self.arrival_tok[i] = int(
+                            self.t * 1000.0 / config.ARRIVAL_TOKEN_MS)
                 held_ms = 0
                 if self.stop_since[i] >= 0:
                     held_ms = int((self.decision - self.stop_since[i])
                                   * config.TAU * 1000.0)
-                    self.wait_tok[i] = rules.wait_token(held_ms)
+                    self.wait_tok[i] = 1
                 if at_line == 1:
-                    # Everyone else's token is what they broadcast LAST decision
-                    # -- exactly the one-packet lag the real radio has.
-                    if rules.right_of_way_hold(i, w_de, w_frac, w_ok,
-                                               self.wait_tok, held_ms) == 1:
+                    # Fixed arrival times plus ID tie-breaking cannot swap order
+                    # when packets land one decision apart.
+                    if rules.right_of_way_hold_fixed(
+                            i, w_de, w_frac, w_ok, self.wait_tok,
+                            self.arrival_tok, held_ms,
+                            self.arrival_tok[i]) == 1:
                         spd = rules.SPD_STOP
                     else:
                         self.sign_lockout_until[i] = (
@@ -386,14 +382,16 @@ class Demo(object):
                 # junction, so the stop at the line is a stop and not a skid.
                 if self.phase == rules.PHASE_PATROL and not in_lockout:
                     sdist = rules.BIG
-                    if rules.SIGN_AT_NODE[rules.DE_HEAD[w_de[i]]] == 1:
+                    if rules.SIGN_ON_DE[w_de[i]] == 1:
                         sdist = rules.dist_to_next_node(w_de[i], w_frac[i])
                     cap = rules.sign_speed_cap(self.phase, sdist)
                     if cap != -1 and rules.SPEEDS[cap] < rules.SPEEDS[spd]:
                         spd = cap
             else:
-                turn = rules.robber_turn(i, w_de, w_frac, w_ok, w_dead, self.phase, bar)
-                spd = rules.robber_speed(i, w_de, w_frac, w_ok, w_dead, self.phase)
+                turn = policy.robber_turn(i, w_de, w_frac, w_ok, w_dead,
+                                          self.phase, bar)
+                spd = policy.robber_speed(i, w_de, w_frac, w_ok, w_dead,
+                                          self.phase)
 
             # A closed road stops a robot without anything ever touching it --
             # it halts a clear CORPSE_CLEAR_IN short of the wreck, which is well

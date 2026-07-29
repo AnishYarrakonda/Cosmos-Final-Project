@@ -36,7 +36,7 @@ def test_n_to_s_through_hub():
     d = mat.DIST[mat.N][mat.S]
     via_hub = config.SPOKE_N_C + config.SPOKE_C_S
     around = min(config.ARC_N_E + config.ARC_E_S, config.ARC_W_N + config.ARC_S_W)
-    check("N-to-S shortest path", d, 24.0)
+    check("N-to-S shortest path", d, via_hub)
     assert abs(d - via_hub) < 1e-9, "N-to-S should route through the hub"
     assert via_hub < around, (
         "N-to-S via the hub (%.3f) is not shorter than going around (%.3f) -- the spokes "

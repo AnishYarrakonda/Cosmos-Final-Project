@@ -22,12 +22,13 @@ each one a single file you paste into the MakeCode Python view.
 | HuskyLens | **yes — stop signs only, all of PATROL** | **no, none at all** | — |
 | distance sensor | e-stop + blocked lane (see §4.6 — V3 caveat) | same | — |
 | radio | broadcasts position + wait token 5 Hz | same, once on the road | hears everyone, owns phase + capture |
-| decisions | `rules.py` | `rules.py` | phase + capture rule |
+| decisions | `policy.py` → strict rules or learned table | same | phase + capture rule |
 
-**The show:** SETUP (robots placed, HELLOs counted) → **A on the base** → PATROL (laps
-alternating with circuits through the hub, stop signs obeyed, first-to-stop-first at
-junctions, gap held behind the partner) → **A again** → PURSUIT (signs waived, robbers
-armed and choosing their own moment to leave the bank). **B toggles HALT/RESUME** —
+**The show:** SETUP (robots placed, HELLOs counted) → **A on the base** → PATROL
+(complete outer loops plus periodic inner traversal, directional stop signs obeyed,
+first-to-stop-first at the centre, gap held behind the partner) → **A again** →
+PURSUIT (signs waived, cops freeze for five seconds, robbers immediately drive forward
+until they acquire the white road and pivot onto it). **B toggles HALT/RESUME** —
 everything freezes in place with its radio alive and carries on where it left off.
 **A+B on the base or any robot is the terminal kill.**
 
@@ -37,8 +38,9 @@ proportional steering with gain `KP`. `hal_read_line()` normalises the bits so `
 means *this sensor is over the tape* — see §4.1, because that sign is the single most
 dangerous unmeasured number in the project.
 
-**Junction detection is all five sensors on tape at once.** That is what a crossing looks
-like from underneath. What makes it work is a physical requirement on the mat — §3.1.
+**Junction detection accepts the real printed patterns.** The centre crossing lights all
+five sensors. A one-sided N/E/S/W branch lights the outer three (`11100` or `00111`).
+A normal centred wide line (`01110`) is not treated as a junction.
 
 **The HuskyLens does exactly one thing.** `COLOR_RECOGNITION`, learned id 1, asked
 `is_appear()` — "is there red in the picture". Only the cops carry it, only during
@@ -98,10 +100,10 @@ This is the honest list. Anything here is a way the mat can differ from the rehe
 - **Corpses.** A captured robber closes its road and, if it is lying in a junction, the
   whole junction. A robber whose partner died on its join spot pulls out anyway and
   reroutes — the kerb wait is for live traffic only.
-- **The four-way meet.** Cop circuits are synchronised on purpose
-  (`PATROL_OFFSET_JUNCTIONS` = the lap), so both cops queue at the hub together roughly
-  once per circuit and the wait-token rule arbitrates it live. 400/400 rehearsal runs
-  produce the meet. The token race — two robots stopping within one 200 ms step of each
+- **The centre meet.** The two fixed circuits bring the cops to the opposite N>C and S>C
+  signs together roughly once per circuit, and the wait-token rule arbitrates it live.
+  The winner turns west while the other later turns east, so neither enters the waiting
+  cop's road. The token race — two robots stopping within one 200 ms step of each
   other can briefly both believe they win — is real, rare (~0.1 frame/run), and backstopped
   by the contact layer; on the mat that reads as two cops nosing up and sorting themselves
   out, and the ultrasonic hold is the second net under it.
@@ -110,33 +112,23 @@ This is the honest list. Anything here is a way the mat can differ from the rehe
 
 ## 3. Mat prep — the physical work
 
-### 3.1 Stub the four T-junctions. Do this first; nothing works without it.
+### 3.1 Do not add junction tape to this printed mat
 
-The robot detects a junction when **all five sensors are over tape at once**. At the hub
-that happens naturally: two roads cross. At the four places where a spoke meets the outer
-loop, it does **not** — a robot driving round the loop sees the spoke join from one side,
-three sensors light instead of five, and it goes straight past a junction it needed.
+The code recognises its one-sided T patterns directly: `11100` and `00111`, in addition
+to the hub's `11111`. The former outside-stub workaround is not required and would no
+longer match the photographed mat. Verify each branch with the self-test in §4.1 before
+a full run.
 
-Nothing else re-anchors the position estimate. Miss those four and the robots dead-reckon
-for the whole demo, and every position they broadcast is wrong by a growing amount.
+### 3.2 Two directional stop signs beside the centre road
 
-**Fix:** run a short stub of tape across the loop on the *outside*, directly opposite each
-spoke, so each T becomes a +. It needs to be at least as wide as the sensor bar (about
-2 in of the same tape the roads are made of) and it must be the same colour as the roads.
-
-Verify each one with the self-test in §4.1 before you drive anything.
-
-### 3.2 Stop signs: posts at junctions, list them in the config
-
-Signs stand at junctions, at the ROADSIDE. `config/mat_config.json → stop_sign →
-SIGN_NODES` lists which junctions are signed (default: all five). **Edit that list to
-match where the posts actually stand on the day**, then `python3 -m sim.gen_rules &&
-python3 robot/build.py` and reflash — the robots' stop lines are baked from it.
+`config/mat_config.json → stop_sign → SIGN_APPROACHES` is fixed to `N>C` and `S>C`.
+Place one sign west of the N-to-C approach and one east of the S-to-C approach, both
+facing traffic travelling along the mat's long axis. The other approaches are unsigned.
 
 Placement rules, per sign:
 
-- visible to a forward-facing camera from a robot stopped ~8 in short of the junction,
-  on **every** signed approach;
+- visible to a forward-facing camera from a robot stopped ~8 in short of its signed
+  approach;
 - **not** in the distance sensor's beam: anything in front of a robot inside
   `COLLISION_AVOID_CM` is an obstacle to stop for and, after two seconds, to turn round
   and drive away from. A sign standing in the road evicts everyone from the junction;
@@ -334,7 +326,7 @@ Items 1–9 are fixed in code; 10–14 cannot be, and are yours.
 | # | what breaks | why | state |
 |---|---|---|---|
 | 1 | **Sensor polarity inverted** | Maqueen sensors expect a black line on white; this mat is white roads on navy | one config number + a self-test that measures it (§4.1) |
-| 2 | **T-junctions never detected** | a spoke joining from one side lights three sensors, not five; nothing else re-anchors position | physical: stub the four Ts (§3.1) |
+| 2 | **T-junctions never detected** | sensor spacing or polarity does not produce `11100`/`00111` | inspect with the live self-test (§4.1), then tune placement/speed |
 | 3 | **One crossing taken forty times** | a pivot turns the car without moving it *off* the crossing, so the next pass of the loop sees the same all-five | fixed: junction detection deaf until it has both driven clear and seen clear tape |
 | 4 | **Position estimate jumps backwards** | it extrapolated `(now − entry) × current speed`, so the instant a cop was told to stop the product went to zero and it announced it had teleported to the start of the road | fixed: it integrates, at the speed actually commanded |
 | 5 | **A stop is credited as driving** | same cause; a second at the stop line bought seven inches of road | fixed with 4 |

@@ -23,15 +23,10 @@ NEVER enters a policy computation", and that stays true here: this file reads NO
 reconstructs a rounded-rectangle rim purely to have somewhere to draw dots. The policy,
 the distances and the state encoding never see any of it.
 
-The corner radius is DERIVED, not measured. Rim nodes sit at the midpoints of a
-24 x 37.1 inch rounded rectangle, so a quarter arc spans
-
-    (half_w - r) + (pi*r/4)*2/2 + (half_h - r)  =  half_w + half_h - r*(2 - pi/2)
-
-Setting that equal to the configured ARC_N_E of 28.825 gives r = 4.02 inches. That the
-number falls out consistent with the configured arc length is a self-consistency check on
-the reconstruction, NOT confirmation that the real mat has a 4.02 inch corner -- nobody
-has put a tape measure on it. See docs/mat_graph_provisional.md.
+The photographed line is not one smooth rounded rectangle: its left and right halves
+meet in visible pinches at N and S. The renderer uses four sampled cubic curves to
+preserve those pinches while the policy continues to use only the graph and measured
+along-road lengths.
 """
 
 import argparse
@@ -82,44 +77,40 @@ def _corner_radius(half_w, half_h, arc_len):
 
 
 def build_rim():
-    """Polyline for each of the four arcs, as (xs, ys, cumulative_length).
+    """Four photographed outer roads, including the pinches at N and S.
 
-    Walks midpoint -> straight -> quarter circle -> straight -> next midpoint, which is
-    what a rounded rectangle actually is. Returns a dict keyed by arc edge id.
+    Each road is a cubic Bezier sampled into an arclength-indexed polyline.
+    The controls rise just beyond N/S before bending down the long outer side,
+    matching the two adjacent loop shapes in the supplied mat photo.
     """
     half_w = abs(config.NODE_XY["E"][0])
     half_h = abs(config.NODE_XY["N"][1])
-    r = _corner_radius(half_w, half_h, config.ARC_N_E)
+    rise = half_h * 0.12
+    pinch_x = half_w * 0.45
 
-    # Corner centres, in the order each arc passes them.
-    # Arc 0 = N->E (top, then top-right corner, then right side), and so on clockwise.
-    corners = {
-        0: (half_w - r, half_h - r),     # top-right
-        1: (half_w - r, -(half_h - r)),  # bottom-right
-        2: (-(half_w - r), -(half_h - r)),  # bottom-left
-        3: (-(half_w - r), half_h - r),  # top-left
-    }
-    # (start point, end point, corner angle sweep) per arc.
+    # p0, control 1, control 2, p1. Adjacent curves deliberately do not share
+    # a tangent at N/S: that is the real mat's inward pinch.
     specs = {
-        0: ((0.0, half_h), (half_w, 0.0), 90.0, 0.0),
-        1: ((half_w, 0.0), (0.0, -half_h), 0.0, -90.0),
-        2: ((0.0, -half_h), (-half_w, 0.0), -90.0, -180.0),
-        3: ((-half_w, 0.0), (0.0, half_h), 180.0, 90.0),
+        0: ((0.0, half_h), (pinch_x, half_h + rise),
+            (half_w, half_h), (half_w, 0.0)),
+        1: ((half_w, 0.0), (half_w, -half_h),
+            (pinch_x, -half_h - rise), (0.0, -half_h)),
+        2: ((0.0, -half_h), (-pinch_x, -half_h - rise),
+            (-half_w, -half_h), (-half_w, 0.0)),
+        3: ((-half_w, 0.0), (-half_w, half_h),
+            (-pinch_x, half_h + rise), (0.0, half_h)),
     }
 
     rim = {}
-    for e, (p0, p1, a0, a1) in specs.items():
-        cx, cy = corners[e]
-        xs, ys = [p0[0]], [p0[1]]
-        # straight run into the corner
-        sx, sy = cx + r * math.cos(math.radians(a0)), cy + r * math.sin(math.radians(a0))
-        xs.append(sx); ys.append(sy)
-        # the quarter circle
-        for i in range(1, ARC_SAMPLES + 1):
-            a = math.radians(a0 + (a1 - a0) * i / ARC_SAMPLES)
-            xs.append(cx + r * math.cos(a))
-            ys.append(cy + r * math.sin(a))
-        xs.append(p1[0]); ys.append(p1[1])
+    for e, (p0, p1, p2, p3) in specs.items():
+        xs, ys = [], []
+        for i in range(ARC_SAMPLES + 1):
+            t = i / ARC_SAMPLES
+            q = 1.0 - t
+            xs.append(q*q*q*p0[0] + 3*q*q*t*p1[0] +
+                      3*q*t*t*p2[0] + t*t*t*p3[0])
+            ys.append(q*q*q*p0[1] + 3*q*q*t*p1[1] +
+                      3*q*t*t*p2[1] + t*t*t*p3[1])
 
         cum = [0.0]
         for i in range(1, len(xs)):
@@ -210,19 +201,24 @@ def quadrant_rect(x, y):
     return min(x0, x1), min(y0, y1), abs(x1 - x0), abs(y1 - y0)
 
 
-def stop_line_marks():
-    """A stop line across every approach to every SIGNED junction.
+def signed_approach_des():
+    """Resolve config's human-readable A>B sign approaches to directed edges."""
+    out = []
+    for approach in config.SIGN_APPROACHES:
+        tail_name, head_name = approach.split(">")
+        tail = mat.NODE_NAMES.index(tail_name)
+        head = mat.NODE_NAMES.index(head_name)
+        for de in range(mat.N_DIRECTED):
+            if mat.de_tail(de) == tail and mat.de_head(de) == head:
+                out.append(de)
+                break
+    return out
 
-    Signed junctions come from config.SIGN_NODES -- the same hand-placed list
-    the robots' SIGN_AT_NODE table is baked from, so a line is drawn exactly
-    where rules.at_sign_line() starts returning true rather than somewhere
-    that merely looks about right.
-    """
-    signed = set(mat.NODE_NAMES.index(n) for n in config.SIGN_NODES)
+
+def stop_line_marks():
+    """A stop line across each of the two directional signed approaches."""
     marks = []
-    for de in range(mat.N_DIRECTED):
-        if mat.de_head(de) not in signed:
-            continue
+    for de in signed_approach_des():
         L = mat.de_length(de)
         if L <= config.STOP_LINE_IN:
             continue
@@ -480,7 +476,7 @@ def draw_mat(ax):
             ax.add_patch(FancyBboxPatch(
                 (rx, ry), rw, rh,
                 boxstyle="round,pad=0,rounding_size=%f" % config.BUILDING_CORNER_IN,
-                facecolor=config.BUILDING_COLOR, edgecolor="none", zorder=1))
+                facecolor=config.BUILDING_COLOR, edgecolor="none", zorder=5))
             # inner plate, like the signage panels on the real mat
             pad = config.BUILDING_CORNER_IN
             ax.add_patch(FancyBboxPatch(
@@ -488,7 +484,7 @@ def draw_mat(ax):
                 max(0.1, rw - 2 * pad), max(0.1, rh - 2 * pad),
                 boxstyle="round,pad=0,rounding_size=%f" % (config.BUILDING_CORNER_IN * 0.5),
                 facecolor="#5c4708" if is_bank else config.BUILDING_FACE_COLOR,
-                edgecolor="none", alpha=0.9, zorder=2))
+                edgecolor="none", alpha=0.9, zorder=6))
 
     # ---- white roads, drawn at the real tape width
     lw = _pts_per_inch(ax) * config.LINE_WIDTH_IN
@@ -503,12 +499,20 @@ def draw_mat(ax):
         ax.plot(*zip(config.NODE_XY[mat.NODE_NAMES[a]], config.NODE_XY[mat.NODE_NAMES[b]]),
                 color=config.LINE_COLOR, linewidth=lw, solid_capstyle="round", zorder=3)
 
-    # ---- blue junction approach bands
+    # ---- blue printed grid. In the supplied photo these are long guide bands
+    # spanning the city, not isolated little markers attached to each road.
+    # Four vertical and four horizontal bands bracket the buildings.
     bl = _pts_per_inch(ax) * config.BAND_WIDTH_IN
-    half = config.LINE_WIDTH_IN * 1.7
-    for x, y, nx, ny in _band_marks():
-        ax.plot([x - nx * half, x + nx * half], [y - ny * half, y + ny * half],
-                color=config.BAND_COLOR, linewidth=bl, solid_capstyle="butt", zorder=4)
+    grid_fracs = (-0.62, -0.22, 0.22, 0.62)
+    for f in grid_fracs:
+        x = f * half_w
+        ax.plot([x, x], [-half_h - margin, half_h + margin],
+                color=config.BAND_COLOR, linewidth=bl,
+                solid_capstyle="butt", alpha=0.62, zorder=4)
+        y = f * half_h
+        ax.plot([-half_w - margin, half_w + margin], [y, y],
+                color=config.BAND_COLOR, linewidth=bl,
+                solid_capstyle="butt", alpha=0.62, zorder=4)
 
     # ---- the bank. It is the BUILDING, drawn above with a dark face; the only thing
     # marked on the road is the short tick where the robbers join the line. The old
@@ -517,29 +521,31 @@ def draw_mat(ax):
     ax.annotate(config.BANK_LABEL,
                 (bank_rect[0] + bank_rect[2] / 2.0, bank_rect[1] + bank_rect[3] / 2.0),
                 ha="center", va="center", fontsize=8,
-                color=config.BUILDING_COLOR, fontweight="bold", zorder=5)
+                color=config.BUILDING_COLOR, fontweight="bold", zorder=7)
     hx, hy = edge_heading(config.BANK_EDGE * 2, config.BANK_FRAC)
     nx, ny = -hy, hx
     tick = config.LINE_WIDTH_IN * 1.6
     ax.plot([ebx - nx * tick, ebx + nx * tick], [eby - ny * tick, eby + ny * tick],
             color="#5c4708", linewidth=_pts_per_inch(ax) * config.LINE_WIDTH_IN * 0.9,
-            solid_capstyle="butt", zorder=5)
+            solid_capstyle="butt", zorder=7)
 
-    # ---- the stop signs: a red post dot at every signed junction and a stop
-    # line across each of its approaches. The signs are what the HuskyLens
-    # looks for, and they are the only thing in this project the camera is
-    # ever pointed at. Placement follows config.SIGN_NODES -- the hand-placed
-    # scenery list the robots' own SIGN_AT_NODE table is baked from.
-    slw = _pts_per_inch(ax) * config.LINE_WIDTH_IN
-    half = config.LINE_WIDTH_IN * 1.7
-    for x, y, nx, ny in stop_line_marks():
-        ax.plot([x - nx * half, x + nx * half], [y - ny * half, y + ny * half],
-                color=config.STOP_SIGN_COLOR, linewidth=slw,
-                solid_capstyle="butt", zorder=4)
-    for name in config.SIGN_NODES:
-        ax.add_patch(Circle(config.NODE_XY[name], config.LINE_WIDTH_IN * 1.15,
+    # ---- two directional stop signs on opposite sides of the centre vertical
+    # road. They sit on the driver's right: west of N>C and east of S>C,
+    # matching the photographed NW/SE placement.
+    # The 8-inch stop lines are virtual position thresholds, not red tape on
+    # the photographed mat, so only the roadside sign posts are drawn.
+    for de in signed_approach_des():
+        L = mat.de_length(de)
+        frac = (L - config.STOP_LINE_IN) / L
+        x, y = edge_xy(de, frac)
+        hx, hy = edge_heading(de, frac)
+        # Driver's right is (hy, -hx).
+        side = config.LINE_WIDTH_IN * 2.4
+        sx = x + hy * side
+        sy = y - hx * side
+        ax.add_patch(Circle((sx, sy), config.LINE_WIDTH_IN * 1.15,
                             facecolor=config.STOP_SIGN_COLOR,
-                            edgecolor=config.LINE_COLOR, lw=0.7, zorder=5))
+                            edgecolor=config.LINE_COLOR, lw=0.7, zorder=7))
 
 
 def _pts_per_inch(ax):
@@ -641,7 +647,7 @@ def render_gif(frames, summary, out_path, fps, speed):
                                + str(a["id"] % 2 + 1))
 
         if f["phase"] == rules.PHASE_PATROL:
-            phase = "PATROL  --  laps, hub circuits and stop signs; press to raise the alarm"
+            phase = "PATROL  --  fixed circuits and two centre stop signs; press to raise the alarm"
         elif f["phase"] == rules.PHASE_DONE:
             phase = "DONE  --  both robbers in custody"
         else:

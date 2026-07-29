@@ -29,7 +29,8 @@
 RADIO_INBOX_MAX = 16
 radio_inbox = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 radio_inbox_n = 0
-
+hal_last_left_pct = 0
+hal_last_right_pct = 0
 
 def hal_init_common():
     maqueenPlusV2.i2c_init()
@@ -56,6 +57,9 @@ def hal_init_camera():
 
 
 def hal_motors(left_pct: number, right_pct: number):
+    global hal_last_left_pct, hal_last_right_pct
+    hal_last_left_pct = left_pct
+    hal_last_right_pct = right_pct
     # The extension takes an UNSIGNED 0..255 speed plus a separate direction
     # enum -- there is no signed form -- so sign and magnitude are split here.
     # Percent stays the interface to the rest of the program; this is the only
@@ -92,31 +96,37 @@ def hal_motors(left_pct: number, right_pct: number):
 
 
 def hal_stop():
+    global hal_last_left_pct, hal_last_right_pct
+    hal_last_left_pct = 0
+    hal_last_right_pct = 0
     maqueenPlusV2.control_motor_stop(maqueenPlusV2.MyEnumMotor.ALL_MOTOR)
 
 
+def hal_read_line_analog():
+    """Five raw reflectance values, leftmost first.
+
+    On V3, white is high reflectance (about 3800 in DFRobot's example) and a
+    dark line is lower (about 2700). Unlike the digital patrol firmware, these
+    values let drive.py deliberately follow a WHITE road on a dark mat.
+    """
+    vals = []
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_L2))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_L1))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_M))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_R1))
+    vals.append(maqueenPlusV2.read_line_sensor_data(maqueenPlusV2.MyEnumLineSensor.SENSOR_R2))
+    return vals
+
+
 def hal_read_line():
-    # FIVE sensors on this board, leftmost first. read_line_sensor_state gives
-    # the thresholded 0/1.
-    #
-    # NORMALISED HERE, ONCE. Everything above this file reads the answer as
-    # "1 means this sensor is over the road", and LINE_TAPE_VALUE says which raw
-    # value that is on this mat. The Maqueen sensors are designed for a BLACK
-    # line on a white floor; this mat is WHITE roads on a navy field, so the same
-    # sensor over a road reports the opposite bit. Getting that backwards does
-    # not fail loudly -- the follower steers off the road, at_junction() fires
-    # every time the line is lost, and line_is_lost() never fires at all -- so
-    # the sign lives in exactly one place and is measured, not assumed.
-    raw = []
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_L2))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_L1))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_M))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_R1))
-    raw.append(maqueenPlusV2.read_line_sensor_state(maqueenPlusV2.MyEnumLineSensor.SENSOR_R2))
+    # Use the same measured analog split as the standalone patrol. The built-in
+    # digital patrol polarity is for black tape and was the source of the old
+    # white-road failure.
+    raw = hal_read_line_analog()
     out = []
     i = 0
     while i < NUM_LINE_SENSORS:
-        if raw[i] == LINE_TAPE_VALUE:
+        if raw[i] > WHITE_MIN:
             out.append(1)
         else:
             out.append(0)
@@ -163,6 +173,15 @@ def hal_read_distance_cm():
     return maqueenPlusV2.read_ultrasonic(DigitalPin.P13, DigitalPin.P14)
 
 
+def hal_read_wheel_speeds():
+    vals = []
+    vals.append(maqueenPlusV2.read_real_time_speed(
+        maqueenPlusV2.DirectionType2.LEFT))
+    vals.append(maqueenPlusV2.read_real_time_speed(
+        maqueenPlusV2.DirectionType2.RIGHT))
+    return vals
+
+
 def hal_red_in_view():
     # request() latches a frame; is_appear() reports on THAT frame, so the two
     # always go together. Returns True when the learned red colour is somewhere
@@ -171,6 +190,19 @@ def hal_red_in_view():
     # to stop for.
     huskylens.request()
     return huskylens.is_appear(RED_LEARNED_ID, HUSKYLENSResultType_t.HUSKYLENS_RESULT_BLOCK)
+
+
+def hal_red_width():
+    return huskylens.reade_box(RED_LEARNED_ID, Content1.WIDTH)
+
+
+def hal_poll_red_width():
+    huskylens.request()
+    if huskylens.is_appear(
+            RED_LEARNED_ID,
+            HUSKYLENSResultType_t.HUSKYLENS_RESULT_BLOCK):
+        return huskylens.reade_box(RED_LEARNED_ID, Content1.WIDTH)
+    return 0
 
 
 def hal_set_rgb(r: number, g: number, b: number):

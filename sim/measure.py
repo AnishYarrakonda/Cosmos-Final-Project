@@ -91,7 +91,7 @@ def run_one(seed):
                 # old road ended at a signed node. UNSERVED if no stop was
                 # served in the seconds it took to arrive from one.
                 if d.de[c] != prev_de[c]:
-                    if rules.SIGN_AT_NODE[rules.DE_HEAD[prev_de[c]]] == 1:
+                    if rules.SIGN_ON_DE[prev_de[c]] == 1:
                         signed_crossings += 1
                         recently = (last_served[c] is not None
                                     and d.decision - last_served[c]

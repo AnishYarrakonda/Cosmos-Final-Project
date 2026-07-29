@@ -1,4 +1,4 @@
-"""Static gate for the three built micro:bit programs.
+"""Static gate for the built micro:bit programs.
 
 There is no way to run these on a laptop -- they open with `maqueenPlusV2.i2c_init()`
 and then loop forever -- so the only affordable check is a static one. It is worth
@@ -33,14 +33,14 @@ VENDOR = {
     "maqueenPlusV2", "huskylens", "radio", "basic", "input", "pins", "music",
     "control", "serial", "led", "images", "game",
     "DigitalPin", "AnalogPin", "Button", "IconNames", "protocolAlgorithm",
-    "HUSKYLENSResultType_t", "DirectionType", "DirectionType2",
+    "HUSKYLENSResultType_t", "DirectionType", "DirectionType2", "Content1",
 }
 
 #: Builtins the MakeCode Python subset keeps. Anything outside this is a bug
 #: even if CPython would happily run it.
 BUILTINS = {
     "True", "False", "None", "int", "str", "len", "range", "abs", "min", "max",
-    "round", "list", "bool", "global",
+    "round", "list", "bool", "global", "randint",
     # MakeCode's own type names, legal only in annotations. The builds carry an
     # annotation on every parameter (the editor demands one), and the shim that
     # gives these names CPython values is stripped from the builds -- so here
@@ -216,15 +216,16 @@ def check_program(name):
 
 def main():
     print("Built micro:bit programs -- static gate\n")
-    for name in ("cop", "robber", "base"):
+    for name in ("cop", "robber", "base", "patrol"):
         check_program(name)
-        path = os.path.join(HERE, "build", name + ".py")
-        with open(path) as fh:
-            built = fh.read()
-        registration = built.find("radio.on_received_number(on_received_number)")
-        role_marker = built.find("# ---- " + name + "_main.py")
-        check("%s: radio handler registered before role main" % name,
-              registration >= 0 and registration < role_marker)
+        if name != "patrol":
+            path = os.path.join(HERE, "build", name + ".py")
+            with open(path) as fh:
+                built = fh.read()
+            registration = built.find("radio.on_received_number(on_received_number)")
+            role_marker = built.find("# ---- " + name + "_main.py")
+            check("%s: radio handler registered before role main" % name,
+                  registration >= 0 and registration < role_marker)
         print()
     print("RESULT: %s" % ("PASS" if not FAILURES else "FAIL"))
     for f in FAILURES:

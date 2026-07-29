@@ -221,22 +221,33 @@ def build_block():
     A("CAPTURE_HOLD_MS = %d" % int(config.CAPTURE_HOLD_S * 1000))
     A("COPS_REQUIRED_FOR_CAPTURE = %d" % config.COPS_REQUIRED_FOR_CAPTURE)
     A("")
-    A("# The patrol plan: full outer laps (one lap = this many rim junctions, derived")
-    A("# from the topology) alternating with circuits through the hub. Cop 2's FIRST")
-    A("# circuit comes after the offset instead of a full lap, staggering the pair so")
-    A("# the four-way stop actually gets two vehicles at it.")
+    A("# Patrol route metadata retained for config/report compatibility.")
     A("PATROL_LAP_JUNCTIONS = %d" % len(mat.ARC_EDGES))
     A("PATROL_OFFSET_JUNCTIONS = %d" % config.PATROL_OFFSET_JUNCTIONS)
+    A("COP_PURSUIT_PAUSE_MS = %d" % int(config.COP_PURSUIT_PAUSE_S * 1000))
     A("")
-    A("# Stop signs. The ONLY thing the HuskyLens is used for. SIGN_AT_NODE[node] = 1")
-    A("# when a physical sign stands at that junction -- hand-placed scenery, edit")
-    A("# config -> stop_sign -> SIGN_NODES to match the mat, then re-run gen_rules.")
+    A("# Stop signs are directional approaches. SIGN_ON_DE[de] = 1 only when the")
+    A("# robot is travelling toward a sign that faces it. SIGN_AT_NODE is derived")
+    A("# for junction occupancy/queue handling; it does NOT make every approach stop.")
+    sign_de_flags = [0] * mat.N_DIRECTED
     sign_flags = [0] * mat.N_NODES
-    for name in config.SIGN_NODES:
-        if name not in mat.NODE_NAMES:
-            raise SystemExit("SIGN_NODES entry %r is not a junction name (%s)"
-                             % (name, ", ".join(mat.NODE_NAMES)))
-        sign_flags[mat.NODE_NAMES.index(name)] = 1
+    for approach in config.SIGN_APPROACHES:
+        parts = approach.split(">")
+        if len(parts) != 2 or parts[0] not in mat.NODE_NAMES or parts[1] not in mat.NODE_NAMES:
+            raise SystemExit("SIGN_APPROACHES entry %r must be A>B using junction names (%s)"
+                             % (approach, ", ".join(mat.NODE_NAMES)))
+        tail = mat.NODE_NAMES.index(parts[0])
+        head = mat.NODE_NAMES.index(parts[1])
+        found = -1
+        for de in range(mat.N_DIRECTED):
+            if mat.de_tail(de) == tail and mat.de_head(de) == head:
+                found = de
+                break
+        if found < 0:
+            raise SystemExit("SIGN_APPROACHES entry %r is not a road on this mat" % approach)
+        sign_de_flags[found] = 1
+        sign_flags[head] = 1
+    A("SIGN_ON_DE = [" + ", ".join("%d" % f for f in sign_de_flags) + "]")
     A("SIGN_AT_NODE = [" + ", ".join("%d" % f for f in sign_flags) + "]")
     A("STOP_LINE_IN = %.4f" % config.STOP_LINE_IN)
     A("STOP_SLOW_IN = %.4f" % config.STOP_SLOW_IN)
@@ -246,6 +257,8 @@ def build_block():
     A("# Right-of-way: first to stop goes first, compared as wait tokens in the")
     A("# position broadcasts. Relative durations, so no shared clock is needed.")
     A("WAIT_TOK_MS = %d" % config.WAIT_TOK_MS)
+    A("ARRIVAL_TOKEN_MS = %d" % config.ARRIVAL_TOKEN_MS)
+    A("ARRIVAL_TIE_TOKENS = %d" % config.ARRIVAL_TIE_TOKENS)
     A("")
     A("# Patrol gap keeping, radio positions only. Follower stops, head-on slows.")
     A("GAP_SLOW_IN = %.4f" % config.GAP_SLOW_IN)
@@ -318,6 +331,26 @@ def build_block():
     A("LINE_TAPE_VALUE = %d" % config.LINE_TAPE_VALUE)
     A("POS_MAX_STEP_MS = %d" % config.POS_MAX_STEP_MS)
     A("KP = %.4f" % config.KP)
+    A("ANALOG_KP = %.4f" % config.ANALOG_KP)
+    A("ANALOG_KD = %.4f" % config.ANALOG_KD)
+    A("ANALOG_MIN_CONTRAST = %d" % config.ANALOG_MIN_CONTRAST)
+    A("WHITE_MIN = %d" % config.WHITE_MIN)
+    A("LINE_FILTER_NEW = %.4f" % config.LINE_FILTER_NEW)
+    A("LINE_MIN_SIGNAL = %d" % config.LINE_MIN_SIGNAL)
+    A("BLUE_CROSS_MS = %d" % config.BLUE_CROSS_MS)
+    A("JUNCTION_CONFIRM_FRAMES = %d" % config.JUNCTION_CONFIRM_FRAMES)
+    A("JUNCTION_ENTRY_PCT = %d" % config.JUNCTION_ENTRY_PCT)
+    A("JUNCTION_CENTER_MS = %d" % config.JUNCTION_CENTER_MS)
+    A("SENSOR_TURN_PCT = %d" % config.SENSOR_TURN_PCT)
+    A("SENSOR_TURN_MIN_MS = %d" % config.SENSOR_TURN_MIN_MS)
+    A("SENSOR_TURN_MAX_MS = %d" % config.SENSOR_TURN_MAX_MS)
+    A("SENSOR_TURN_CONFIRM = %d" % config.SENSOR_TURN_CONFIRM)
+    A("BANK_SEARCH_MAX_MS = %d" % config.BANK_SEARCH_MAX_MS)
+    A("BANK_LINE_CONFIRM_FRAMES = %d" % config.BANK_LINE_CONFIRM_FRAMES)
+    A("ODOM_POLL_MS = %d" % config.ODOM_POLL_MS)
+    A("SPEED_KP_PCT = %.4f" % config.SPEED_KP_PCT)
+    A("SPEED_PCT_MIN = %d" % config.SPEED_PCT_MIN)
+    A("SPEED_PCT_MAX = %d" % config.SPEED_PCT_MAX)
     A("ESTOP_DIST_CM = %.2f" % config.ESTOP_DIST_CM)
     A("COLLISION_AVOID_CM = %.2f" % config.COLLISION_AVOID_CM)
     A("LOST_LINE_MS = %d" % config.LOST_LINE_MS)
@@ -331,6 +364,7 @@ def build_block():
     A("# API spelling is captured from the real editor.")
     A("SIGN_CAL_K = %.4f" % config.SIGN_CAL_K)
     A("SIGN_MIN_WIDTH_PX = %d" % config.SIGN_MIN_WIDTH_PX)
+    A("HUSKY_POLL_MS = %d" % config.HUSKY_POLL_MS)
     A("RED_LEARNED_ID = %d" % config.RED_LEARNED_ID)
     A("HUSKYLENS_MAX_ID = %d" % config.HUSKYLENS_MAX_ID)
     A("REROUTE_HOLD_MS = %d" % int(config.REROUTE_HOLD_S * 1000))
