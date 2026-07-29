@@ -4,12 +4,12 @@
 # This keeps the recovered, physically verified line/sign code and adds:
 #   1. follows the bright WHITE road,
 #   2. ignores short blue grid marks that cross the road,
-#   3. stops for two seconds when HuskyLens sees learned red colour ID 1,
+#   3. drives 500 ms, then stops two seconds for learned red colour ID 1,
 #   4. tracks outer-loop position from measured wheel speed,
 #   5. re-anchors position when it sees a broad white intersection,
 #   6. exchanges sequenced position packets with one partner at 5 Hz,
 #   7. regulates the following robot to a 35 +/- 5 cm radio-measured gap,
-#   8. halves speed while learned colour ID 2 marks a posted slow zone.
+#   8. halves speed for five seconds after learned colour ID 2 is detected.
 #
 # The thresholds and motor behaviour come from the known-good mat test:
 #   blue/navy/light-blue <= 3333
@@ -33,6 +33,7 @@ BLUE_CROSS_MS = 260
 # If blue lasts longer, search in the direction where white was last seen.
 SEARCH_SPEED = 45
 
+STOP_APPROACH_DELAY_MS = 500
 STOP_TIME_MS = 2000
 HUSKY_POLL_MS = 250
 RED_CONFIRM_FRAMES = 2
@@ -43,6 +44,7 @@ RED_ID = 1
 SLOW_SIGN_ID = 2
 SLOW_SIGN_CONFIRM_FRAMES = 2
 SLOW_SIGN_CLEAR_FRAMES = 4
+SLOW_TIME_MS = 5000
 POSTED_HALF_SPEED = 30
 
 # Two-robot radio. Both robots use this exact program and select UP/DN at boot.
@@ -100,7 +102,8 @@ red_clear_count = 0
 sign_armed = 1
 slow_sign_seen_count = 0
 slow_sign_clear_count = 0
-slow_sign_active = 0
+slow_sign_armed = 1
+slow_until_ms = 0
 
 # Identity and local position.
 my_id = 0
@@ -130,6 +133,7 @@ partner_speed_cm_s = 0
 partner_last_ms = -10000
 partner_last_sequence = -1
 gap_mode = GAP_MODE_NORMAL
+pending_stop_at_ms = -1
 stop_until_ms = 0
 
 
@@ -568,7 +572,8 @@ def follow_white_road(left_raw: number, middle_raw: number,
 
 def stop_sign_triggered(now: number):
     global next_husky_poll, red_seen_count, red_clear_count, sign_armed
-    global slow_sign_seen_count, slow_sign_clear_count, slow_sign_active
+    global slow_sign_seen_count, slow_sign_clear_count
+    global slow_sign_armed, slow_until_ms
 
     if now < next_husky_poll:
         return 0
@@ -579,16 +584,19 @@ def stop_sign_triggered(now: number):
 
     if hal_sign_visible(SLOW_SIGN_ID) == 1:
         slow_sign_clear_count = 0
-        slow_sign_seen_count = slow_sign_seen_count + 1
-        if slow_sign_seen_count >= SLOW_SIGN_CONFIRM_FRAMES:
-            slow_sign_active = 1
+        if slow_sign_armed == 1:
+            slow_sign_seen_count = slow_sign_seen_count + 1
+            if slow_sign_seen_count >= SLOW_SIGN_CONFIRM_FRAMES:
+                slow_sign_seen_count = 0
+                slow_sign_armed = 0
+                slow_until_ms = now + SLOW_TIME_MS
     else:
         slow_sign_seen_count = 0
-        if slow_sign_active == 1:
+        if slow_sign_armed == 0:
             slow_sign_clear_count = slow_sign_clear_count + 1
             if slow_sign_clear_count >= SLOW_SIGN_CLEAR_FRAMES:
                 slow_sign_clear_count = 0
-                slow_sign_active = 0
+                slow_sign_armed = 1
 
     if hal_sign_visible(RED_ID) == 1:
         red_clear_count = 0
@@ -645,7 +653,14 @@ while True:
     drain_radio(now_ms)
     broadcast_position(now_ms, 0)
 
-    if stop_sign_triggered(now_ms) == 1 and now_ms >= stop_until_ms:
+    if (stop_sign_triggered(now_ms) == 1
+            and pending_stop_at_ms < 0
+            and now_ms >= stop_until_ms):
+        pending_stop_at_ms = now_ms + STOP_APPROACH_DELAY_MS
+
+    # Keep line-following during the 500 ms approach, then begin the hold.
+    if pending_stop_at_ms >= 0 and now_ms >= pending_stop_at_ms:
+        pending_stop_at_ms = -1
         stop_until_ms = now_ms + STOP_TIME_MS
 
     # Non-blocking stop: line motion halts, but odometry and 5 Hz radio remain
@@ -658,7 +673,7 @@ while True:
     line_values = hal_read_line()
     update_intersection_landmark(line_values, now_ms)
     requested_speed = gap_control_speed(now_ms)
-    if slow_sign_active == 1 and requested_speed > POSTED_HALF_SPEED:
+    if now_ms < slow_until_ms and requested_speed > POSTED_HALF_SPEED:
         requested_speed = POSTED_HALF_SPEED
     if requested_speed <= 0:
         hal_stop()
