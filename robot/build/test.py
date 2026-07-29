@@ -162,6 +162,12 @@ TURN_ROAD_CONFIRM = 3
 TURN_SETTLE_MS = 100
 JUNCTION_CLEAR_MS = 220
 
+# The two outer transitions that curve inward toward the middle horizontal
+# roads can present both a straight-looking centre reading and the correct
+# side branch at once. Begin favouring the mapped branch only in the final
+# part of that measured edge, and only when its outer sensor sees white.
+CURVE_ASSIST_LEAD_CM = 20
+
 
 # M2 gap keeping. Radio graph position is primary; no exact mat dimensions or
 # ultrasonic sensor are required. The controller only acts on the outer loop.
@@ -961,11 +967,27 @@ def is_white(value: number):
     return 0
 
 
+def expected_curve_bias(line_values: List[number]):
+    # -1 = guide left, +1 = guide right, 0 = ordinary proven follower.
+    # These are the directed outer edges where physical_turn_for() already
+    # expects a bend, not the diagonal that visually looks straight.
+    remaining = DE_LEN_CM[current_de] - (position_cm - edge_start_cm)
+    if remaining > CURVE_ASSIST_LEAD_CM:
+        return 0
+    if current_de == 2 or current_de == 6:
+        if is_white(line_values[0]) == 1 or is_white(line_values[1]) == 1:
+            return -1
+    if current_de == 1 or current_de == 5:
+        if is_white(line_values[4]) == 1 or is_white(line_values[3]) == 1:
+            return 1
+    return 0
+
+
 
 
 def follow_white_road(left_raw: number, middle_raw: number,
                       right_raw: number, now: number,
-                      requested_speed: number):
+                      requested_speed: number, curve_bias: number):
     global last_correction, both_blue_since
 
 
@@ -981,6 +1003,21 @@ def follow_white_road(left_raw: number, middle_raw: number,
     left_white = is_white(left_raw)
     middle_white = is_white(middle_raw)
     right_white = is_white(right_raw)
+
+
+    # The map and the outer sensor must both agree before this override runs.
+    # That lets the car take the inward curve at the ambiguous loop merge
+    # without changing normal line following anywhere else on the mat.
+    if curve_bias < 0:
+        both_blue_since = -1
+        last_correction = -1
+        hal_motors(-correction_speed, drive_speed)
+        return
+    if curve_bias > 0:
+        both_blue_since = -1
+        last_correction = 1
+        hal_motors(drive_speed, -correction_speed)
+        return
 
 
     # Normally M sees white while L1 and R1 see blue.
@@ -1231,7 +1268,8 @@ while True:
             else:
                 follow_white_road(
                     line_values[1], line_values[2], line_values[3],
-                    now_ms, requested_speed)
+                    now_ms, requested_speed,
+                    expected_curve_bias(line_values))
             basic.pause(10)
             continue
 
@@ -1309,10 +1347,8 @@ while True:
     else:
         follow_white_road(
             line_values[1], line_values[2], line_values[3],
-            now_ms, requested_speed)
+            now_ms, requested_speed,
+            expected_curve_bias(line_values))
 
 
     basic.pause(10)
-
-
-
