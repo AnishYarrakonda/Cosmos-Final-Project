@@ -15,46 +15,91 @@
 #
 # Values marked UNCALIBRATED are reasoned starting points, not measurements.
 # They are expected to need a pass on the real mat.
+#
+# FOUR SWITCHES TURN OFF ANYTHING THAT HAS NOT BEEN SEEN WORKING. If the car
+# misbehaves on the mat, reach for these before reading code:
+#
+#     ENABLE_TURNS = 0        stop pivoting at junctions; just follow the road
+#     ENABLE_ULTRASONIC = 0   ignore the forward distance sensor entirely
+#     USE_CAMERA_RANGING = 0  stop bluntly at a red sign instead of braking to it
+#     DEBUG_SPEED_SERIAL = 0  silence the serial log
 # ============================================================================
 
 
 # ---- M1: line following ----------------------------------------------------
 
-# Slightly below the previous 120: still substantially faster than the original
-# 60, but leaves enough sensor updates to hold the tight loop curves.
-BASE_SPEED = 100
+# THE MEASURED BLUE/WHITE SPLIT. A raw analog line-sensor reading above this is
+# the white road; below it is one of the mat's blue grid marks. This is the same
+# constant as config/mat_config.json and robot/rules.py, and the pursuit stack's
+# hal.py reads the mat in exactly this way.
+#
+# It is the one number in this file with a claim to having been measured on the
+# real mat. If the car cannot hold the line, re-measure THIS before touching
+# anything else: park a cop with a sensor over plain road, read the raw value,
+# repeat over a blue mark, and put the threshold between them.
+WHITE_MIN = 3333
 
-# The working tutorial uses 80 on the outside wheel and 30 on the inside wheel.
-# Keep the same 3/8 ratio when the speed-limit controller requests a lower PWM.
-LINE_MIN_SPEED = 35
-LINE_MAX_SPEED = 80
-LINE_SOFT_NUMERATOR = 3
-LINE_SOFT_DENOMINATOR = 8
+# 60 is the PWM the known-good mat program actually drove at. Anything above it
+# is untested; the previous 100 was a guess and is not worth the risk.
+BASE_SPEED = 60
+LINE_MIN_SPEED = 30
+LINE_MAX_SPEED = 60
 
-# A blue grid mark is narrow. When both sensors briefly see blue, keep going
+# A correction reverses the inside wheel at drive_speed * NUM / DEN, and a lost
+# line searches in place at drive_speed * SEARCH_NUM / SEARCH_DEN. Both ratios
+# are the working mat program's (20/60 and 45/60), expressed so that the M4
+# speed controller can still scale the whole follower down.
+LINE_CORRECTION_NUMERATOR = 1
+LINE_CORRECTION_DENOMINATOR = 3
+LINE_SEARCH_NUMERATOR = 3
+LINE_SEARCH_DENOMINATOR = 4
+
+# A blue grid mark is narrow. When all sensors briefly see blue, keep going
 # straight through it instead of declaring the white road lost.
 BLUE_CROSS_MS = 260
-
-# If blue lasts longer, search in the direction where white was last seen.
-SEARCH_SPEED = 35
 
 
 # ---- M3: stop sign ---------------------------------------------------------
 
-# Stop approaches are distance/braking based rather than a fixed delay.
+# Creep speed used to pull into a junction and to leave one.
 APPROACH_SPEED = 70
-APPROACH_SEARCH_SPEED = 32
-APPROACH_MAX_SPEED = 85
 
 RED_ID = 1
 RED_CONFIRM_FRAMES = 2
+
+# One sign arms one stop. It cannot fire again until the camera has reported
+# this many consecutive clear frames, which is what stops the car serving the
+# same sign twice while it is still in view.
 RED_CLEAR_FRAMES = 4
+
+# 1 = use the camera's block width to range the sign and brake on a v^2/2a
+# profile. 0 = a confirmed red simply stops the car.
+#
+# LEAVE THIS AT 0 UNTIL SIGN_K_CM_PX HAS BEEN CALIBRATED. An uncalibrated
+# constant fed into a braking profile is noise shaped like control: it will
+# brake at the wrong distance and look worse than stopping bluntly. The
+# four-point procedure is in docs/patrol_milestones.md.
+USE_CAMERA_RANGING = 0
+
+# With ranging OFF, this is what decides where the car stops: the red block's
+# width in pixels. The camera sees the sign long before the car reaches it, so
+# "any confirmed red" would stop it far too early -- a wide block means a close
+# sign.
+#
+# TUNE THIS BY EYE, no arithmetic needed: put the cop's front bumper on the
+# stop line, look at the HuskyLens screen, and read the width of the box it
+# draws round the sign. Use that number. Lower it to stop further back.
+STOP_WIDTH_PX = 70
+
+# The width at which the car starts SLOWING for that sign, rather than stopping
+# at it. The camera picks a sign up from across the mat, so without this the
+# car would crawl the whole way in. Roughly half of STOP_WIDTH_PX is a sensible
+# start: raise it to approach faster, lower it for a gentler stop.
+STOP_SLOW_WIDTH_PX = 40
 
 # Camera ranging: distance_cm = SIGN_K_CM_PX / red block width_px.
 # UNCALIBRATED -- mirrors the project's provisional 320 inch-pixel figure.
-# docs/patrol_milestones.md has the four-point measurement procedure. The
-# braking controller is implemented, but this constant is what decides whether
-# the bumper actually stops in the graded zone.
+# Only consulted when USE_CAMERA_RANGING = 1.
 SIGN_K_CM_PX = 813
 STOP_TARGET_CM = 20
 BRAKE_DECEL_CM_S2 = 25
@@ -85,6 +130,11 @@ MIN_STOP_HOLD_MS = 2000
 SPEED_SIGN_ID = 2
 SPEED_SIGN_CONFIRM_FRAMES = 2
 
+# One dropped frame -- a glare, a bad angle -- must not reset the run of
+# sightings that is about to arm the zone. The streak only resets after this
+# many consecutive frames with no sign at all.
+SPEED_SIGN_CLEAR_FRAMES = 3
+
 # The coefficient. 0.5 = half speed.
 SPEED_ZONE_LAMBDA = 0.5
 
@@ -107,8 +157,12 @@ NORMAL_LIMIT_CM_S = 14
 SLOW_LIMIT_CM_S = 8
 STOP_APPROACH_CM_S = 6
 SPEED_KP_PWM = 2.5
+
+# 38 is the smallest PWM the motors respond to at all. The ceiling matches
+# BASE_SPEED: the follower clamps to it anyway, and letting the controller wind
+# up above a speed the line follower cannot hold just costs recovery time.
 SPEED_PWM_MIN = 38
-SPEED_PWM_MAX = 110
+SPEED_PWM_MAX = 60
 
 # 1 = print "target vs measured" to the serial console once per odometry poll.
 # This is the evidence that the encoder speed actually halves inside a zone.
@@ -140,10 +194,23 @@ GAP_SENSOR_MAX_CM = 80
 # lower it if the follower surges. UNCALIBRATED.
 GAP_KP_CM_S_PER_CM = 0.6
 
+# Once a partner HAS been heard and then goes quiet, this cop is at its
+# blindest, so it must not keep running at the full posted limit. Cap it here
+# until the radio recovers. A cop that has never heard a partner -- a one-cop
+# test -- is unaffected and runs normally.
+RADIO_FAILSAFE_CM_S = 8
+
 # Hard ultrasonic stop, on every track including the inner spokes. This is a
 # safety net, not gap keeping -- it is below GAP_STOP_CM and should never fire
 # during a healthy run.
 ESTOP_CM = 8
+
+# 1 = consult the forward ultrasonic at all. Whether the V3 hardware answers
+# read_ultrasonic has never been confirmed on this robot, and a sensor that
+# returns a small bogus number pins the car at zero speed with clear road
+# ahead. IF A COP STALLS FOR NO VISIBLE REASON, SET THIS TO 0 FIRST: gap
+# keeping falls back to radio-only, which is already the primary path.
+ENABLE_ULTRASONIC = 1
 
 DISTANCE_POLL_MS = 80
 
@@ -173,6 +240,17 @@ CENTRE_CLEAR_CM = 15
 
 
 # ---- Intersection detection and turning ------------------------------------
+
+# 1 = detect junctions and execute pivots -- the full M1/M5 route. 0 = the car
+# never treats a broad white bar as a junction and simply follows the road,
+# exactly as the known-good mat program does.
+#
+# THIS IS THE DEMO-DAY FALLBACK. The turning and right-of-way layer is the
+# largest block of code here that has never driven. At 0 the car still does M2
+# gap keeping, M3 stop signs and M4 speed zones; only the inner-track route and
+# the centre transaction are given up. Flip it rather than debugging on the
+# clock.
+ENABLE_TURNS = 1
 
 # An intersection is a broad white bar under at least four of the five
 # sensors. Multiple frames reject a one-sample reflection.

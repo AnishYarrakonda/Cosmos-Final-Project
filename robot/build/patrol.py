@@ -33,46 +33,91 @@
 #
 # Values marked UNCALIBRATED are reasoned starting points, not measurements.
 # They are expected to need a pass on the real mat.
+#
+# FOUR SWITCHES TURN OFF ANYTHING THAT HAS NOT BEEN SEEN WORKING. If the car
+# misbehaves on the mat, reach for these before reading code:
+#
+#     ENABLE_TURNS = 0        stop pivoting at junctions; just follow the road
+#     ENABLE_ULTRASONIC = 0   ignore the forward distance sensor entirely
+#     USE_CAMERA_RANGING = 0  stop bluntly at a red sign instead of braking to it
+#     DEBUG_SPEED_SERIAL = 0  silence the serial log
 # ============================================================================
 
 
 # ---- M1: line following ----------------------------------------------------
 
-# Slightly below the previous 120: still substantially faster than the original
-# 60, but leaves enough sensor updates to hold the tight loop curves.
-BASE_SPEED = 100
+# THE MEASURED BLUE/WHITE SPLIT. A raw analog line-sensor reading above this is
+# the white road; below it is one of the mat's blue grid marks. This is the same
+# constant as config/mat_config.json and robot/rules.py, and the pursuit stack's
+# hal.py reads the mat in exactly this way.
+#
+# It is the one number in this file with a claim to having been measured on the
+# real mat. If the car cannot hold the line, re-measure THIS before touching
+# anything else: park a cop with a sensor over plain road, read the raw value,
+# repeat over a blue mark, and put the threshold between them.
+WHITE_MIN = 3333
 
-# The working tutorial uses 80 on the outside wheel and 30 on the inside wheel.
-# Keep the same 3/8 ratio when the speed-limit controller requests a lower PWM.
-LINE_MIN_SPEED = 35
-LINE_MAX_SPEED = 80
-LINE_SOFT_NUMERATOR = 3
-LINE_SOFT_DENOMINATOR = 8
+# 60 is the PWM the known-good mat program actually drove at. Anything above it
+# is untested; the previous 100 was a guess and is not worth the risk.
+BASE_SPEED = 60
+LINE_MIN_SPEED = 30
+LINE_MAX_SPEED = 60
 
-# A blue grid mark is narrow. When both sensors briefly see blue, keep going
+# A correction reverses the inside wheel at drive_speed * NUM / DEN, and a lost
+# line searches in place at drive_speed * SEARCH_NUM / SEARCH_DEN. Both ratios
+# are the working mat program's (20/60 and 45/60), expressed so that the M4
+# speed controller can still scale the whole follower down.
+LINE_CORRECTION_NUMERATOR = 1
+LINE_CORRECTION_DENOMINATOR = 3
+LINE_SEARCH_NUMERATOR = 3
+LINE_SEARCH_DENOMINATOR = 4
+
+# A blue grid mark is narrow. When all sensors briefly see blue, keep going
 # straight through it instead of declaring the white road lost.
 BLUE_CROSS_MS = 260
-
-# If blue lasts longer, search in the direction where white was last seen.
-SEARCH_SPEED = 35
 
 
 # ---- M3: stop sign ---------------------------------------------------------
 
-# Stop approaches are distance/braking based rather than a fixed delay.
+# Creep speed used to pull into a junction and to leave one.
 APPROACH_SPEED = 70
-APPROACH_SEARCH_SPEED = 32
-APPROACH_MAX_SPEED = 85
 
 RED_ID = 1
 RED_CONFIRM_FRAMES = 2
+
+# One sign arms one stop. It cannot fire again until the camera has reported
+# this many consecutive clear frames, which is what stops the car serving the
+# same sign twice while it is still in view.
 RED_CLEAR_FRAMES = 4
+
+# 1 = use the camera's block width to range the sign and brake on a v^2/2a
+# profile. 0 = a confirmed red simply stops the car.
+#
+# LEAVE THIS AT 0 UNTIL SIGN_K_CM_PX HAS BEEN CALIBRATED. An uncalibrated
+# constant fed into a braking profile is noise shaped like control: it will
+# brake at the wrong distance and look worse than stopping bluntly. The
+# four-point procedure is in docs/patrol_milestones.md.
+USE_CAMERA_RANGING = 0
+
+# With ranging OFF, this is what decides where the car stops: the red block's
+# width in pixels. The camera sees the sign long before the car reaches it, so
+# "any confirmed red" would stop it far too early -- a wide block means a close
+# sign.
+#
+# TUNE THIS BY EYE, no arithmetic needed: put the cop's front bumper on the
+# stop line, look at the HuskyLens screen, and read the width of the box it
+# draws round the sign. Use that number. Lower it to stop further back.
+STOP_WIDTH_PX = 70
+
+# The width at which the car starts SLOWING for that sign, rather than stopping
+# at it. The camera picks a sign up from across the mat, so without this the
+# car would crawl the whole way in. Roughly half of STOP_WIDTH_PX is a sensible
+# start: raise it to approach faster, lower it for a gentler stop.
+STOP_SLOW_WIDTH_PX = 40
 
 # Camera ranging: distance_cm = SIGN_K_CM_PX / red block width_px.
 # UNCALIBRATED -- mirrors the project's provisional 320 inch-pixel figure.
-# docs/patrol_milestones.md has the four-point measurement procedure. The
-# braking controller is implemented, but this constant is what decides whether
-# the bumper actually stops in the graded zone.
+# Only consulted when USE_CAMERA_RANGING = 1.
 SIGN_K_CM_PX = 813
 STOP_TARGET_CM = 20
 BRAKE_DECEL_CM_S2 = 25
@@ -103,6 +148,11 @@ MIN_STOP_HOLD_MS = 2000
 SPEED_SIGN_ID = 2
 SPEED_SIGN_CONFIRM_FRAMES = 2
 
+# One dropped frame -- a glare, a bad angle -- must not reset the run of
+# sightings that is about to arm the zone. The streak only resets after this
+# many consecutive frames with no sign at all.
+SPEED_SIGN_CLEAR_FRAMES = 3
+
 # The coefficient. 0.5 = half speed.
 SPEED_ZONE_LAMBDA = 0.5
 
@@ -125,8 +175,12 @@ NORMAL_LIMIT_CM_S = 14
 SLOW_LIMIT_CM_S = 8
 STOP_APPROACH_CM_S = 6
 SPEED_KP_PWM = 2.5
+
+# 38 is the smallest PWM the motors respond to at all. The ceiling matches
+# BASE_SPEED: the follower clamps to it anyway, and letting the controller wind
+# up above a speed the line follower cannot hold just costs recovery time.
 SPEED_PWM_MIN = 38
-SPEED_PWM_MAX = 110
+SPEED_PWM_MAX = 60
 
 # 1 = print "target vs measured" to the serial console once per odometry poll.
 # This is the evidence that the encoder speed actually halves inside a zone.
@@ -158,10 +212,23 @@ GAP_SENSOR_MAX_CM = 80
 # lower it if the follower surges. UNCALIBRATED.
 GAP_KP_CM_S_PER_CM = 0.6
 
+# Once a partner HAS been heard and then goes quiet, this cop is at its
+# blindest, so it must not keep running at the full posted limit. Cap it here
+# until the radio recovers. A cop that has never heard a partner -- a one-cop
+# test -- is unaffected and runs normally.
+RADIO_FAILSAFE_CM_S = 8
+
 # Hard ultrasonic stop, on every track including the inner spokes. This is a
 # safety net, not gap keeping -- it is below GAP_STOP_CM and should never fire
 # during a healthy run.
 ESTOP_CM = 8
+
+# 1 = consult the forward ultrasonic at all. Whether the V3 hardware answers
+# read_ultrasonic has never been confirmed on this robot, and a sensor that
+# returns a small bogus number pins the car at zero speed with clear road
+# ahead. IF A COP STALLS FOR NO VISIBLE REASON, SET THIS TO 0 FIRST: gap
+# keeping falls back to radio-only, which is already the primary path.
+ENABLE_ULTRASONIC = 1
 
 DISTANCE_POLL_MS = 80
 
@@ -191,6 +258,17 @@ CENTRE_CLEAR_CM = 15
 
 
 # ---- Intersection detection and turning ------------------------------------
+
+# 1 = detect junctions and execute pivots -- the full M1/M5 route. 0 = the car
+# never treats a broad white bar as a junction and simply follows the road,
+# exactly as the known-good mat program does.
+#
+# THIS IS THE DEMO-DAY FALLBACK. The turning and right-of-way layer is the
+# largest block of code here that has never driven. At 0 the car still does M2
+# gap keeping, M3 stop signs and M4 speed zones; only the inner-track route and
+# the centre transaction are given up. Flip it rather than debugging on the
+# clock.
+ENABLE_TURNS = 1
 
 # An intersection is a broad white bar under at least four of the five
 # sensors. Multiple frames reject a one-sample reflection.
@@ -235,9 +313,11 @@ ODOM_POLL_MS = 250
 #   7. brake to a measured red sign and obey posted speed-limit markers,
 #   8. perform a two-cop stop/yield transaction at the centre intersection.
 #
-# Line steering deliberately uses read_line_sensor_state(), with the exact
-# L1/M/R1 patterns from the known-working Maqueen tutorial. On this robot a
-# digital 1 means that sensor is over the white road.
+# Line steering reads the RAW analog sensors and compares them against
+# WHITE_MIN, the measured blue/white split -- the same way the pursuit stack's
+# hal.py reads this mat, and the way the known-good mat program drove. The
+# thresholded read_line_sensor_state() cannot tell a blue grid mark from a
+# black line, which is the one distinction this mat requires.
 #
 # Put HuskyLens in I2C mode and teach:
 #   colour ID 1 = red STOP sign
@@ -305,13 +385,21 @@ next_husky_poll = 0
 red_seen_count = 0
 red_clear_count = 0
 red_distance_cm = 999
+red_width_px = 0
 red_visible = 0
+
+# M3. One sign arms one stop, anywhere on the track. sign_armed drops to 0 the
+# moment the stop is served and only returns to 1 after RED_CLEAR_FRAMES
+# consecutive frames with no red in view -- which is what stops the car serving
+# the same sign again while it is still sitting in front of the camera.
+sign_armed = 1
 
 # M4 posted-limit zone. speed_zone_until_ms >= 0 means the zone is live; the
 # clock runs from the FIRST confirmed sighting and re-detections cannot extend
 # it. speed_zone_rearm_ms is the cooldown that stops the same sign, still
 # sitting in frame when the zone expires, from immediately re-arming it.
 speed_sign_streak = 0
+speed_sign_clear_streak = 0
 speed_zone_until_ms = -1
 speed_zone_rearm_ms = 0
 next_speed_log_ms = 0
@@ -350,11 +438,14 @@ partner_last_ms = -10000
 partner_ever_seen = 0
 last_broadcast_ms = -10000
 
-# Stop/intersection state.
+# Stop/intersection state. waiting_at_centre records whether the stop being
+# held is one of the two centre approaches: only there does the hold turn into
+# a two-cop right-of-way transaction. Everywhere else it is just a stop sign.
 waiting_since_ms = -1
 waiting_token = 0
+waiting_at_centre = 0
+waiting_shown = 0
 crossing_centre = 0
-sign_served = 0
 centre_exit_start_cm = -1
 mission_start_ms = 0
 
@@ -390,16 +481,20 @@ def hal_init():
 
 
 def hal_read_line():
+    # RAW ANALOG, not the thresholded state. The mat is a white road on a blue
+    # grid, and the thresholded reading cannot tell a blue bar from a black
+    # line -- see robot/makecode_api_reference.py. This is the same call, on
+    # the same five sensors, that the pursuit stack's hal.py uses.
     values = []
-    values.append(maqueenPlusV2.read_line_sensor_state(
+    values.append(maqueenPlusV2.read_line_sensor_data(
         maqueenPlusV2.MyEnumLineSensor.SENSOR_L2))
-    values.append(maqueenPlusV2.read_line_sensor_state(
+    values.append(maqueenPlusV2.read_line_sensor_data(
         maqueenPlusV2.MyEnumLineSensor.SENSOR_L1))
-    values.append(maqueenPlusV2.read_line_sensor_state(
+    values.append(maqueenPlusV2.read_line_sensor_data(
         maqueenPlusV2.MyEnumLineSensor.SENSOR_M))
-    values.append(maqueenPlusV2.read_line_sensor_state(
+    values.append(maqueenPlusV2.read_line_sensor_data(
         maqueenPlusV2.MyEnumLineSensor.SENSOR_R1))
-    values.append(maqueenPlusV2.read_line_sensor_state(
+    values.append(maqueenPlusV2.read_line_sensor_data(
         maqueenPlusV2.MyEnumLineSensor.SENSOR_R2))
     return values
 
@@ -471,6 +566,15 @@ def hal_show_speed_zone(active: number):
         basic.clear_screen()
 
 
+def hal_show_waiting(active: number):
+    # Edge-triggered only -- the display blocks, and a stop-line hold runs the
+    # main loop every 20 ms for seconds at a time.
+    if active == 1:
+        basic.show_string("W")
+    else:
+        basic.clear_screen()
+
+
 def hal_log_speed(target_cm_s: number, measured_cm_s: number,
                   in_zone: number):
     if DEBUG_SPEED_SERIAL == 0:
@@ -512,87 +616,70 @@ def hal_button_b():
 # ---- White-road follower --------------------------------------------------
 
 def is_white(value: number):
-    if value == 1:
+    # value is a RAW analog reading. WHITE_MIN is the measured split between
+    # the white road above it and the mat's blue grid marks below it.
+    if value > WHITE_MIN:
         return 1
     return 0
 
 
 def follow_white_road(line_values: List[number],
                       now: number, requested_pwm: number):
+    # This is the ladder from the known-good mat program, with one addition:
+    # the caller supplies the drive PWM, so the M4 speed controller can scale
+    # the whole follower down inside a posted zone. The original could only
+    # ever run at one speed.
     global last_correction, both_blue_since
 
     if requested_pwm <= 0:
         hal_stop()
         return
 
-    straight_speed = requested_pwm
-    if straight_speed > LINE_MAX_SPEED:
-        straight_speed = LINE_MAX_SPEED
-    if straight_speed < LINE_MIN_SPEED:
-        straight_speed = LINE_MIN_SPEED
-    soft_speed = int(
-        straight_speed * LINE_SOFT_NUMERATOR / LINE_SOFT_DENOMINATOR)
-    search_speed = SEARCH_SPEED
-    if requested_pwm <= APPROACH_SPEED:
-        search_speed = APPROACH_SEARCH_SPEED
+    drive_speed = requested_pwm
+    if drive_speed > LINE_MAX_SPEED:
+        drive_speed = LINE_MAX_SPEED
+    if drive_speed < LINE_MIN_SPEED:
+        drive_speed = LINE_MIN_SPEED
+    correction_speed = int(
+        drive_speed * LINE_CORRECTION_NUMERATOR / LINE_CORRECTION_DENOMINATOR)
+    search_speed = int(
+        drive_speed * LINE_SEARCH_NUMERATOR / LINE_SEARCH_DENOMINATOR)
 
-    # Exact working Maqueen tutorial patterns:
-    #   L1 M R1 = 010 -> forward
-    #             110 -> soft left
-    #             100 -> hard left
-    #             011 -> soft right
-    #             001 -> hard right
-    left = line_values[1]
-    middle = line_values[2]
-    right = line_values[3]
+    left_white = is_white(line_values[1])
+    middle_white = is_white(line_values[2])
+    right_white = is_white(line_values[3])
 
-    if left == 0 and middle == 1 and right == 0:
+    # Normally M sees the white road while L1 and R1 see blue.
+    if middle_white == 1:
         both_blue_since = -1
-        hal_motors(straight_speed, straight_speed)
+        hal_motors(drive_speed, drive_speed)
         return
-    if left == 1 and middle == 1 and right == 0:
+
+    # White moved under L1: correct left by reversing the inside wheel.
+    if left_white == 1:
         both_blue_since = -1
         last_correction = -1
-        hal_motors(soft_speed, straight_speed)
-        return
-    if left == 1 and middle == 0 and right == 0:
-        both_blue_since = -1
-        last_correction = -1
-        hal_motors(0, straight_speed)
-        return
-    if left == 0 and middle == 1 and right == 1:
-        both_blue_since = -1
-        last_correction = 1
-        hal_motors(straight_speed, soft_speed)
-        return
-    if left == 0 and middle == 0 and right == 1:
-        both_blue_since = -1
-        last_correction = 1
-        hal_motors(straight_speed, 0)
+        hal_motors(-correction_speed, drive_speed)
         return
 
-    # A wide centred road can light L1/M/R1 together. It is not an
-    # intersection unless the separate five-sensor check sees at least four.
-    if left == 1 and middle == 1 and right == 1:
+    # White moved under R1: correct right.
+    if right_white == 1:
         both_blue_since = -1
-        hal_motors(straight_speed, straight_speed)
-        return
-    if left == 1 and middle == 0 and right == 1:
-        both_blue_since = -1
-        hal_motors(straight_speed, straight_speed)
+        last_correction = 1
+        hal_motors(drive_speed, -correction_speed)
         return
 
-    # All sensors see blue. A short event is a blue grid mark crossing the
-    # white route, so coast forward instead of reacting to one missing sample.
+    # All three see blue. A short event is a blue grid mark crossing the white
+    # route, so continue forward through it.
     if both_blue_since < 0:
         both_blue_since = now
     if now - both_blue_since <= BLUE_CROSS_MS:
-        hal_motors(straight_speed, straight_speed)
+        hal_motors(drive_speed, drive_speed)
         return
 
-    # A genuinely lost line uses a slow in-place search in the last known
-    # direction. Reversing is reserved for this recovery and intersection
-    # pivots, never normal steering.
+    # Blue lasting longer means the route was lost. Repeat the most recent
+    # correction in place until a sensor finds white again. Reversing is
+    # reserved for this recovery and for intersection pivots.
     if last_correction < 0:
         hal_motors(-search_speed, search_speed)
     else:
@@ -653,6 +740,11 @@ def update_speed_controller(target_cm_s: number):
 
 
 def is_intersection(line_values: List[number]):
+    # The single point where the whole turning and right-of-way layer is armed.
+    # ENABLE_TURNS = 0 makes every junction invisible, so the car line-follows
+    # the road and M2/M3/M4 carry on unaffected.
+    if ENABLE_TURNS == 0:
+        return 0
     white_count = 0
     i = 0
     while i < 5:
@@ -803,8 +895,8 @@ def choose_milestone_turn(de: number):
 
 def poll_camera(now: number):
     global next_husky_poll, red_seen_count, red_clear_count
-    global red_visible, red_distance_cm, sign_served
-    global speed_sign_streak, speed_zone_until_ms
+    global red_visible, red_distance_cm, red_width_px, sign_armed
+    global speed_sign_streak, speed_sign_clear_streak, speed_zone_until_ms
 
     if now < next_husky_poll:
         return
@@ -814,9 +906,9 @@ def poll_camera(now: number):
     if hal_sign_visible(RED_ID) == 1:
         red_clear_count = 0
         red_seen_count = red_seen_count + 1
-        width = hal_sign_width(RED_ID)
-        if width > 0:
-            red_distance_cm = SIGN_K_CM_PX / width
+        red_width_px = hal_sign_width(RED_ID)
+        if red_width_px > 0:
+            red_distance_cm = SIGN_K_CM_PX / red_width_px
         if red_seen_count >= RED_CONFIRM_FRAMES:
             red_visible = 1
     else:
@@ -826,12 +918,20 @@ def poll_camera(now: number):
             red_clear_count = 0
             red_visible = 0
             red_distance_cm = 999
+            red_width_px = 0
+            # The sign is genuinely out of view now, so the next one -- or this
+            # one on a later lap -- gets its own stop.
+            sign_armed = 1
 
     # M4. The same latched frame that answered for the red sign answers for the
     # speed-limit colour, so this costs no extra camera traffic. The zone is
     # armed here and expires in update_speed_zone, which runs every pass --
     # this function only runs once per HUSKY_POLL_MS.
+    #
+    # The streak survives a dropped frame: one glare must not reset a run of
+    # sightings that was about to arm the zone.
     if hal_sign_visible(SPEED_SIGN_ID) == 1:
+        speed_sign_clear_streak = 0
         speed_sign_streak = speed_sign_streak + 1
         if (speed_sign_streak >= SPEED_SIGN_CONFIRM_FRAMES
                 and speed_zone_until_ms < 0
@@ -839,7 +939,9 @@ def poll_camera(now: number):
             speed_zone_until_ms = now + SPEED_ZONE_MS
             hal_show_speed_zone(1)
     else:
-        speed_sign_streak = 0
+        speed_sign_clear_streak = speed_sign_clear_streak + 1
+        if speed_sign_clear_streak >= SPEED_SIGN_CLEAR_FRAMES:
+            speed_sign_streak = 0
 
 
 def update_speed_zone(now: number):
@@ -943,14 +1045,22 @@ def drain_radio(now: number):
             return
         sender = packet_sender(message)
         if sender == partner_id:
+            # Validate EVERY field before letting it become this cop's picture
+            # of the partner. A corrupted packet that survives the radio's own
+            # checksum otherwise moves the partner instantly to a position it
+            # cannot be at, and the gap controller acts on it.
             received_de = packet_de(message)
             received_mode = packet_mode(message)
+            received_frac = packet_fraction(message)
+            received_token = packet_arrival(message)
             if (received_de >= 0 and received_de < len(DE_HEAD)
                     and received_mode >= MODE_DRIVE
-                    and received_mode <= MODE_CROSS):
+                    and received_mode <= MODE_CROSS
+                    and received_frac >= 0 and received_frac <= 1
+                    and received_token >= 0 and received_token <= 9999):
                 partner_de = received_de
-                partner_frac = packet_fraction(message)
-                partner_wait_token = packet_arrival(message)
+                partner_frac = received_frac
+                partner_wait_token = received_token
                 partner_mode = received_mode
                 partner_last_ms = now
                 partner_ever_seen = 1
@@ -988,12 +1098,56 @@ def signed_centre_approach():
     return 0
 
 
+def at_sign_line():
+    # M3, anywhere on the track. Two ways to decide the bumper has reached the
+    # line, and which one is live depends on how much calibration has been done:
+    #
+    #   USE_CAMERA_RANGING = 0 -- the red block is at least STOP_WIDTH_PX wide,
+    #       i.e. the sign is close. One number, read straight off the HuskyLens
+    #       screen with the car parked on the line.
+    #   USE_CAMERA_RANGING = 1 -- the ranged distance has closed to
+    #       STOP_TARGET_CM, using the calibrated SIGN_K_CM_PX.
+    if sign_armed == 0:
+        return 0
+    if red_visible == 0:
+        return 0
+    if USE_CAMERA_RANGING == 1:
+        if red_distance_cm <= STOP_TARGET_CM:
+            return 1
+        return 0
+    if red_width_px >= STOP_WIDTH_PX:
+        return 1
+    return 0
+
+
+def approaching_sign():
+    # True while a stop is still owed and the sign is in view: the car should
+    # already be slowing. With ranging on, only once the v^2/2a profile says so.
+    if sign_armed == 0:
+        return 0
+    if red_visible == 0:
+        return 0
+    if USE_CAMERA_RANGING == 0:
+        if red_width_px >= STOP_SLOW_WIDTH_PX:
+            return 1
+        return 0
+    braking_cm = (last_measured_speed_cm_s * last_measured_speed_cm_s
+                  / (2 * BRAKE_DECEL_CM_S2))
+    if red_distance_cm <= braking_cm + STOP_TARGET_CM:
+        return 1
+    return 0
+
+
 def right_of_way_hold(now: number):
     if waiting_since_ms < 0:
         return 0
     held = now - waiting_since_ms
     if held < MIN_STOP_HOLD_MS:
         return 1
+    # A stop sign anywhere but the centre is only a stop sign: serve the
+    # mandatory hold and go. There is no junction to arbitrate for.
+    if waiting_at_centre == 0:
+        return 0
     # Bounded patience. Every hold below this line is a yield to the partner,
     # and a partner that has stopped transmitting mid-transaction would
     # otherwise keep this cop parked in the junction for the rest of the run.
@@ -1024,6 +1178,9 @@ def right_of_way_hold(now: number):
 
 def poll_distance(now: number):
     global next_distance_poll_ms, distance_ahead_cm
+    if ENABLE_ULTRASONIC == 0:
+        distance_ahead_cm = 999
+        return
     if now < next_distance_poll_ms:
         return
     next_distance_poll_ms = now + DISTANCE_POLL_MS
@@ -1083,20 +1240,28 @@ def desired_speed_cm_s(now: number):
     if waiting_since_ms >= 0:
         return 0
 
+    # A partner that WAS being heard and has gone quiet leaves this cop at its
+    # blindest, so it must not keep running at the full posted limit. A cop
+    # that has never heard anybody -- a one-cop test -- is unaffected.
+    if partner_ever_seen == 1 and now - partner_last_ms > RADIO_STALE_MS:
+        if target > RADIO_FAILSAFE_CM_S:
+            target = RADIO_FAILSAFE_CM_S
+
     # Safety net on every track, including the inner spokes, where the gap
     # controller below does not run. Should never fire during a healthy run.
-    if distance_ahead_cm <= ESTOP_CM:
+    if ENABLE_ULTRASONIC == 1 and distance_ahead_cm <= ESTOP_CM:
         return 0
 
-    # M3: use measured camera distance and current encoder speed to begin
-    # braking at v^2/(2a), then creep to the calibrated sign line.
-    if signed_centre_approach() == 1 and sign_served == 0:
-        if red_visible == 1:
-            braking = (last_measured_speed_cm_s * last_measured_speed_cm_s
-                       / (2 * BRAKE_DECEL_CM_S2))
-            if red_distance_cm <= braking + STOP_TARGET_CM:
-                if target > STOP_APPROACH_CM_S:
-                    target = STOP_APPROACH_CM_S
+    # M3: slow for a stop sign anywhere on the track, not just on the two
+    # centre approaches. approaching_sign() decides when, and which of the two
+    # calibration modes is in force.
+    if approaching_sign() == 1:
+        if target > STOP_APPROACH_CM_S:
+            target = STOP_APPROACH_CM_S
+
+    # Odometry fallback for the centre approaches only, where the edge length
+    # says where the stop line is even if glare hides the sign.
+    if signed_centre_approach() == 1 and sign_armed == 1:
         if edge_remaining_cm() <= STOP_TARGET_CM + 15:
             if target > STOP_APPROACH_CM_S:
                 target = STOP_APPROACH_CM_S
@@ -1115,7 +1280,7 @@ def desired_speed_cm_s(now: number):
     # produced stop-and-go rather than a held gap.
     if current_de < 8:
         gap_cm = outer_gap_cm(now)
-        if distance_ahead_cm <= GAP_SENSOR_MAX_CM:
+        if ENABLE_ULTRASONIC == 1 and distance_ahead_cm <= GAP_SENSOR_MAX_CM:
             if distance_ahead_cm < gap_cm:
                 gap_cm = distance_ahead_cm
         if gap_cm <= GAP_STOP_CM:
@@ -1180,17 +1345,17 @@ while True:
     poll_distance(now_ms)
     broadcast_state(now_ms, 0)
 
-    # M3/M5 stop line. Camera distance is primary; graph odometry is the safety
-    # fallback if glare briefly hides the sign during the final approach.
-    if (signed_centre_approach() == 1 and sign_served == 0
-            and waiting_since_ms < 0):
-        reached_line = 0
-        if red_visible == 1 and red_distance_cm <= STOP_TARGET_CM:
-            reached_line = 1
-        if edge_remaining_cm() <= STOP_TARGET_CM:
-            reached_line = 1
+    # M3 stop line, ANYWHERE on the track. The camera decides; on the two
+    # centre approaches graph odometry is a second chance if glare hides the
+    # sign during the final metre.
+    if waiting_since_ms < 0 and sign_armed == 1:
+        reached_line = at_sign_line()
+        if signed_centre_approach() == 1:
+            if edge_remaining_cm() <= STOP_TARGET_CM:
+                reached_line = 1
         if reached_line == 1:
             waiting_since_ms = now_ms
+            waiting_at_centre = signed_centre_approach()
             waiting_token = int(
                 (waiting_since_ms - mission_start_ms) / ARRIVAL_TOKEN_MS)
             if waiting_token > 9999:
@@ -1200,14 +1365,23 @@ while True:
 
     if waiting_since_ms >= 0:
         hal_stop()
-        basic.show_icon(IconNames.SQUARE)
+        # Edge-triggered: the display call blocks, and this loop runs every
+        # 20 ms for the whole of a two-second hold.
+        if waiting_shown == 0:
+            waiting_shown = 1
+            hal_show_waiting(1)
         if right_of_way_hold(now_ms) == 1:
             basic.pause(20)
             continue
-        basic.clear_screen()
+        waiting_shown = 0
+        hal_show_waiting(0)
+        # One sign, one stop. It cannot fire again until the camera has
+        # reported RED_CLEAR_FRAMES consecutive frames with no red in view.
+        sign_armed = 0
         waiting_since_ms = -1
-        crossing_centre = 1
-        sign_served = 1
+        if waiting_at_centre == 1:
+            crossing_centre = 1
+        waiting_at_centre = 0
         broadcast_state(now_ms, 1)
 
     target_speed_cm_s = desired_speed_cm_s(now_ms)
@@ -1249,9 +1423,6 @@ while True:
         if next_de >= 0:
             current_de = next_de
             edge_start_cm = odometer_cm
-            if signed_centre_approach() == 1:
-                # A new physical approach owns a new stop-sign transaction.
-                sign_served = 0
         if DE_TAIL[current_de] == NODE_CENTRE:
             crossing_centre = 1
             centre_exit_start_cm = odometer_cm

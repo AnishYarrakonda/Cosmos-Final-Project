@@ -115,6 +115,16 @@ def main():
           "read_ultrasonic" in source and "GAP_TARGET_CM" in source)
     check("M3 reads learned red block width for distance/braking",
           "reade_box" in source and "BRAKE_DECEL_CM_S2" in source)
+
+    # The mat is a white road on a blue grid. The thresholded sensor state
+    # cannot tell a blue bar from a black line, so the follower must read the
+    # raw analog value and compare it against the measured split -- the same
+    # way the pursuit stack's hal.py reads this mat.
+    check("line sensors are read RAW, never as a thresholded state",
+          "maqueenPlusV2.read_line_sensor_data" in source
+          and "maqueenPlusV2.read_line_sensor_state" not in source)
+    check("the white threshold is the project's measured WHITE_MIN",
+          values["WHITE_MIN"] == rules["WHITE_MIN"])
     check("M4 reads encoder speed and has a posted speed-limit sign",
           "read_real_time_speed" in source
           and "SPEED_SIGN_ID" in source and "SPEED_ZONE_LAMBDA" in source)
@@ -176,6 +186,7 @@ def main():
     priority_values = dict(values)
     priority_values.update({
         "waiting_since_ms": 0,
+        "waiting_at_centre": 1,
         "waiting_token": 9,
         "partner_last_ms": 2000,
         "partner_mode": values["MODE_WAIT"],
@@ -186,6 +197,19 @@ def main():
         "partner_id": 1,
     })
     priority = exact_functions({"right_of_way_hold"}, priority_values)
+
+    # A stop sign out on the rim is only a stop sign: hold the mandatory two
+    # seconds, then go. There is no junction there to arbitrate for, and
+    # waiting on a partner that is nowhere near would hang the car.
+    priority["waiting_at_centre"] = 0
+    priority["partner_mode"] = values["MODE_CROSS"]
+    check("an ordinary stop sign holds for the mandatory stop time",
+          priority["right_of_way_hold"](values["MIN_STOP_HOLD_MS"] - 1) == 1)
+    check("and then releases regardless of what the partner is doing",
+          priority["right_of_way_hold"](values["MIN_STOP_HOLD_MS"]) == 0)
+    priority["waiting_at_centre"] = 1
+    priority["partner_mode"] = values["MODE_WAIT"]
+
     check("simultaneous centre arrival lets C1 proceed",
           priority["right_of_way_hold"](2000) == 0)
     priority["my_id"] = 1
@@ -271,9 +295,49 @@ def main():
     check("outer gap ignores stale radio coordinates",
           gap["outer_gap_cm"](1000) == 999)
 
+    # M3 anywhere. The stop line is decided by the red block's WIDTH by
+    # default -- one number read off the HuskyLens screen -- and only by the
+    # ranged v^2/2a profile once SIGN_K_CM_PX has been calibrated.
+    line_stop = exact_functions({"at_sign_line", "approaching_sign"},
+                                dict(values))
+    line_stop.update({
+        "sign_armed": 1,
+        "red_visible": 1,
+        "red_width_px": values["STOP_WIDTH_PX"],
+        "red_distance_cm": 999,
+        "last_measured_speed_cm_s": values["NORMAL_LIMIT_CM_S"],
+        "USE_CAMERA_RANGING": 0,
+    })
+    check("a close red sign is a stop line wherever the car is",
+          line_stop["at_sign_line"]() == 1)
+    line_stop["red_width_px"] = values["STOP_SLOW_WIDTH_PX"]
+    check("a distant red sign slows the car without stopping it",
+          line_stop["at_sign_line"]() == 0
+          and line_stop["approaching_sign"]() == 1)
+    line_stop["red_width_px"] = values["STOP_SLOW_WIDTH_PX"] - 1
+    check("a sign further away than that does not slow the car at all",
+          line_stop["approaching_sign"]() == 0)
+    line_stop["red_width_px"] = values["STOP_WIDTH_PX"]
+    line_stop["sign_armed"] = 0
+    check("a served sign cannot stop the car again while still in view",
+          line_stop["at_sign_line"]() == 0)
+    line_stop.update({
+        "sign_armed": 1,
+        "USE_CAMERA_RANGING": 1,
+        "red_width_px": values["STOP_WIDTH_PX"],
+        "red_distance_cm": values["STOP_TARGET_CM"] + 2,
+    })
+    check("with ranging on, width is ignored and distance decides",
+          line_stop["at_sign_line"]() == 0
+          and line_stop["approaching_sign"]() == 1)
+    line_stop["red_distance_cm"] = values["STOP_TARGET_CM"]
+    check("with ranging on, the ranged stop line still stops the car",
+          line_stop["at_sign_line"]() == 1)
+
     # Execute the exact M2/M3/M4 target-speed policy.
     target = exact_functions(
         {"edge_fraction", "edge_remaining_cm", "signed_centre_approach",
+         "at_sign_line", "approaching_sign",
          "outer_coordinate_cm", "outer_gap_cm", "desired_speed_cm_s"},
         dict(values))
     target.update({
@@ -282,14 +346,21 @@ def main():
         "current_de": 8,
         "edge_start_cm": 0,
         "odometer_cm": 20,
-        "sign_served": 0,
+        "sign_armed": 1,
         "red_visible": 1,
-        "red_distance_cm": values["STOP_TARGET_CM"] + 2,
+        "red_width_px": values["STOP_SLOW_WIDTH_PX"],
+        "red_distance_cm": 999,
         "last_measured_speed_cm_s": values["NORMAL_LIMIT_CM_S"],
         "distance_ahead_cm": 999,
         "partner_last_ms": -10000,
+        "partner_ever_seen": 0,
     })
-    check("camera braking lowers a signed approach to creep speed",
+    check("an approaching sign lowers the target to creep speed",
+          target["desired_speed_cm_s"](1000)
+          == values["STOP_APPROACH_CM_S"])
+    target["current_de"] = 0
+    target["odometer_cm"] = 0
+    check("that applies on the outer rim too, not only the centre spokes",
           target["desired_speed_cm_s"](1000)
           == values["STOP_APPROACH_CM_S"])
     target["waiting_since_ms"] = 900
@@ -300,6 +371,7 @@ def main():
         "current_de": 0,
         "odometer_cm": 0,
         "red_visible": 0,
+        "red_width_px": 0,
         "distance_ahead_cm": values["GAP_STOP_CM"] - 1,
     })
     check("unsafe ultrasonic outer gap commands a full stop",
@@ -331,10 +403,36 @@ def main():
         "current_de": 0,
         "partner_last_ms": -10000,
         "distance_ahead_cm": 999,
+        "partner_ever_seen": 0,
     })
-    check("a stale partner and a clear road cast no cap at all",
+    check("a one-cop test with no partner ever heard runs at full speed",
           target["desired_speed_cm_s"](1000)
           == values["NORMAL_LIMIT_CM_S"])
+
+    # A partner heard and then lost is the blindest this cop ever gets, so it
+    # must not keep running at the posted limit.
+    target["partner_ever_seen"] = 1
+    check("a partner heard and then lost drops the car to the failsafe speed",
+          target["desired_speed_cm_s"](1000)
+          == values["RADIO_FAILSAFE_CM_S"])
+    target["partner_last_ms"] = 1000
+    check("the failsafe lifts the moment the partner is heard again",
+          target["desired_speed_cm_s"](1000)
+          == values["NORMAL_LIMIT_CM_S"])
+    target["partner_ever_seen"] = 0
+
+    # The ultrasonic has never been confirmed to answer on this hardware, so
+    # switching it off must remove it from the decision entirely rather than
+    # leaving a stale reading in place.
+    target["distance_ahead_cm"] = values["ESTOP_CM"] - 1
+    check("with the ultrasonic enabled a close obstacle stops the car",
+          target["desired_speed_cm_s"](1000) == 0)
+    target["ENABLE_ULTRASONIC"] = 0
+    check("with the ultrasonic disabled the same reading is ignored",
+          target["desired_speed_cm_s"](1000)
+          == values["NORMAL_LIMIT_CM_S"])
+    target["ENABLE_ULTRASONIC"] = 1
+    target["distance_ahead_cm"] = 999
 
     # M4. The posted sign multiplies whichever map limit applies.
     target["speed_zone_until_ms"] = 5000
@@ -371,8 +469,10 @@ def main():
         "red_clear_count": 0,
         "red_visible": 0,
         "red_distance_cm": 999,
-        "sign_served": 0,
+        "sign_armed": 1,
+        "red_width_px": 0,
         "speed_sign_streak": 0,
+        "speed_sign_clear_streak": 0,
         "speed_zone_until_ms": -1,
         "speed_zone_rearm_ms": 0,
     })
@@ -415,14 +515,22 @@ def main():
     check("a sign seen after the cooldown arms the zone again",
           poll_until(zone, cooldown_end, cooldown_end + poll_ms * 3) == 1)
 
+    # The controller's ceiling must not exceed the speed the line follower is
+    # willing to drive at, or it winds up commanding a PWM that gets clamped
+    # away every pass and the integral term means nothing.
+    check("the speed controller cannot ask for more than the follower allows",
+          values["SPEED_PWM_MAX"] <= values["LINE_MAX_SPEED"]
+          and values["SPEED_PWM_MIN"] >= values["LINE_MIN_SPEED"])
+
     # Execute the exact encoder speed controller.
     speed = exact_functions({"update_speed_controller"}, dict(values))
-    speed["speed_pwm"] = 75
+    mid_pwm = int((values["SPEED_PWM_MIN"] + values["SPEED_PWM_MAX"]) / 2)
+    speed["speed_pwm"] = mid_pwm
     speed["new_speed_sample"] = 1
     speed["last_measured_speed_cm_s"] = 10
     speed["update_speed_controller"](14)
     check("encoder controller raises PWM below a posted limit",
-          speed["speed_pwm"] > 75)
+          speed["speed_pwm"] > mid_pwm)
     speed["new_speed_sample"] = 1
     speed["last_measured_speed_cm_s"] = 16
     previous = speed["speed_pwm"]
@@ -430,15 +538,60 @@ def main():
     check("encoder controller lowers PWM above a posted limit",
           speed["speed_pwm"] < previous)
 
-    # Regression checks for the two defects found during the logic audit.
-    poll_camera_src = source[source.index("def poll_camera"):
-                             source.index("def edge_fraction")]
-    check("camera clear cannot re-arm the same sign before the junction",
-          "sign_served = 0" not in poll_camera_src)
+    # M3 re-arm. One sign arms one stop: it must not become available again
+    # while it is still sitting in front of the camera, only after the camera
+    # has reported RED_CLEAR_FRAMES consecutive frames with no red at all.
+    rearm = exact_functions({"poll_camera"}, dict(values))
+    red_present = [1]
+
+    def fake_red(sign_id):
+        if sign_id == values["RED_ID"]:
+            return red_present[0]
+        return 0
+
+    rearm.update({
+        "hal_camera_request": lambda: None,
+        "hal_sign_visible": fake_red,
+        "hal_sign_width": lambda sign_id: values["STOP_WIDTH_PX"],
+        "hal_show_speed_zone": lambda active: None,
+        "next_husky_poll": 0,
+        "red_seen_count": 0,
+        "red_clear_count": 0,
+        "red_visible": 0,
+        "red_distance_cm": 999,
+        "red_width_px": 0,
+        "sign_armed": 0,
+        "speed_sign_streak": 0,
+        "speed_sign_clear_streak": 0,
+        "speed_zone_until_ms": -1,
+        "speed_zone_rearm_ms": 0,
+    })
+    now = 0
+    for unused in range(values["RED_CLEAR_FRAMES"] + 2):
+        rearm["poll_camera"](now)
+        now = now + poll_ms
+    check("a served sign stays disarmed while it is still in view",
+          rearm["sign_armed"] == 0)
+    red_present[0] = 0
+    for unused in range(values["RED_CLEAR_FRAMES"] - 1):
+        rearm["poll_camera"](now)
+        now = now + poll_ms
+    check("and stays disarmed until the clear frames have all arrived",
+          rearm["sign_armed"] == 0)
+    rearm["poll_camera"](now)
+    check("the sign re-arms once it is genuinely out of view",
+          rearm["sign_armed"] == 1)
+
     check("centre remains occupied for one full robot-length clearance",
           "CENTRE_CLEAR_CM" in source and "centre_exit_start_cm" in source)
 
-    # Execute the exact digital L1/M/R1 tutorial follower.
+    # Execute the exact analog white-road follower. WHITE is any raw reading
+    # above WHITE_MIN; the mat's blue grid marks read below it.
+    white = values["WHITE_MIN"] + 1000
+    blue = values["WHITE_MIN"] - 1000
+    drive = values["LINE_MAX_SPEED"]
+    correction = int(drive * values["LINE_CORRECTION_NUMERATOR"]
+                     / values["LINE_CORRECTION_DENOMINATOR"])
     motor_commands = []
     line_env = dict(values)
     line_env.update({
@@ -448,43 +601,53 @@ def main():
     })
     line = exact_functions(
         {"is_white", "follow_white_road", "is_intersection"}, line_env)
+    check("a raw reading above WHITE_MIN is road, below it is a grid mark",
+          line["is_white"](white) == 1 and line["is_white"](blue) == 0)
     line["follow_white_road"](
-        [0, 0, 1, 0, 0], 0, 75)
+        [blue, blue, white, blue, blue], 0, drive)
     check("centred white road commands equal forward wheel speeds",
           motor_commands[-1][0] == motor_commands[-1][1]
           and motor_commands[-1][0] > 0)
     line["follow_white_road"](
-        [0, 1, 1, 0, 0], 50, 75)
-    check("tutorial 110 pattern steers the robot left",
-          motor_commands[-1][0] < motor_commands[-1][1])
+        [blue, white, blue, blue, blue], 50, drive)
+    check("road under L1 reverses the inside wheel to correct left",
+          motor_commands[-1] == (-correction, drive))
     line["follow_white_road"](
-        [0, 1, 0, 0, 0], 60, 75)
-    check("tutorial 100 pattern makes a hard left correction",
-          motor_commands[-1] == (0, 75))
-    line["follow_white_road"](
-        [0, 0, 1, 1, 0], 70, 75)
-    check("tutorial 011 pattern steers the robot right",
-          motor_commands[-1][0] > motor_commands[-1][1])
-    line["follow_white_road"](
-        [0, 0, 0, 1, 0], 80, 75)
-    check("tutorial 001 pattern makes a hard right correction",
-          motor_commands[-1] == (75, 0))
+        [blue, blue, blue, white, blue], 60, drive)
+    check("road under R1 reverses the inside wheel to correct right",
+          motor_commands[-1] == (drive, -correction))
     line["both_blue_since"] = -1
     line["follow_white_road"](
-        [0, 0, 0, 0, 0], 100, 75)
+        [blue, blue, blue, blue, blue], 100, drive)
     check("short blue grid crossing continues straight",
-          motor_commands[-1] == (75, 75))
+          motor_commands[-1] == (drive, drive))
     line["follow_white_road"](
-        [0, 0, 0, 0, 0],
-        100 + values["BLUE_CROSS_MS"] + 1, 75)
+        [blue, blue, blue, blue, blue],
+        100 + values["BLUE_CROSS_MS"] + 1, drive)
     check("extended line loss pivots toward the last white reading",
           motor_commands[-1][0] > 0 > motor_commands[-1][1])
+
+    # A posted speed zone scales the whole follower, corrections included --
+    # the known-good mat program could only ever drive at one speed.
+    line["follow_white_road"](
+        [blue, blue, white, blue, blue], 0, values["LINE_MIN_SPEED"])
+    check("a slowed request drives the follower more slowly, not just less far",
+          motor_commands[-1] == (values["LINE_MIN_SPEED"],
+                                 values["LINE_MIN_SPEED"]))
+
     check("four white sensors classify as a junction",
           line["is_intersection"](
-              [1, 1, 1, 1, 0]) == 1)
+              [white, white, white, white, blue]) == 1)
     check("ordinary centred road is not a junction",
           line["is_intersection"](
-              [0, 1, 1, 1, 0]) == 0)
+              [blue, white, white, white, blue]) == 0)
+
+    # The demo-day fallback: one switch makes every junction invisible, so the
+    # car line-follows the road and the turning layer cannot misfire.
+    line["ENABLE_TURNS"] = 0
+    check("ENABLE_TURNS = 0 hides junctions from the whole turning layer",
+          line["is_intersection"](
+              [white, white, white, white, white]) == 0)
     print("\nRESULT: PASS")
 
 
