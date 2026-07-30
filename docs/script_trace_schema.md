@@ -21,8 +21,12 @@ frames, obviously fake numbers. Build against it; the real file drops in later.
                                     # origin = hub centre, +x east, +y north
         "outer":   [[x,y], ...],    # closed rim, rounded corners already
                                     #   flattened into points
-        "cross_h": [[x,y], ...],    # W .. C .. E, fillets included
-        "cross_v": [[x,y], ...],    # S .. C .. N
+        "cross_h": [[x,y], ...],    # the STRAIGHT SPINE only, from the west
+                                    #   fillet start to the east one: x runs
+                                    #   -SPOKE_EC_STRAIGHT .. +SPOKE_EC_STRAIGHT
+                                    #   at y = 0. It does NOT reach the rail.
+        "cross_v": [[x,y], ...],    # S .. C .. N, rail to rail, straight
+        "fillets": [ [[x,y], ...], ...],   # EXACTLY 4 polylines -- see below
         "nodes":   {"C":[x,y], "N":[x,y], "S":[x,y], "E":[x,y], "W":[x,y]},
         "bank":    {"x":.., "y":.., "w":.., "h":..},   # lower-left + size
         "signs":   [ {"x":.., "y":.., "facing_deg":.., "colour":"red",
@@ -58,6 +62,38 @@ frames, obviously fake numbers. Build against it; the real file drops in later.
                                     # step: -1 once the role's script has ended.
     }
 
+## E and W are FILLETED -- the cross road curves into the rail
+
+The horizontal cross road does NOT tee into the rim. It runs straight out to
+`(+/-SPOKE_EC_STRAIGHT, 0)` and then splits into TWO quarter arcs of radius
+`CORNER_R` that curve away to meet the rail tangentially. A Y, not a T. That is
+why the patrol has no pivot at E or W: a cop rounds it by line-following, and
+only the hub -- a genuine square four-way -- costs a pivot.
+
+At the east end, with the config's current numbers:
+
+    spine ends            (35, 0)
+    north arc   centre    (35, +10)   (35,0) -> (45, +10)    tangent vertical
+    south arc   centre    (35, -10)   (35,0) -> (45, -10)    at the rail
+    rail sits at x = OUTER_W/2 = 45 = SPOKE_EC_STRAIGHT + CORNER_R
+
+West is the mirror. All four arcs are `FILLET_ARC` long (= pi/2 * CORNER_R),
+which is the length the timeline already charges for leg A6.
+
+        rail
+         |
+     ,---+  <- (45, +10)   north arc
+    /    |
+  ==     |                 spine ends at (35, 0)
+    \    |
+     `---+  <- (45, -10)   south arc
+         |
+
+`fillets` holds those four polylines, flattened to points, in the order
+NE, SE, NW, SW. `nodes.E` and `nodes.W` are the NOMINAL junction centres at
+`(+/-OUTER_W/2, 0)` -- no road passes through them and no robot ever occupies
+one. Do not draw the spine as if it reached them.
+
 ## Rules that are not negotiable
 
 * `t_ms` is `frame_index * dt_ms`, COMPUTED, never accumulated. `t += dt`
@@ -67,6 +103,9 @@ frames, obviously fake numbers. Build against it; the real file drops in later.
   its road at every instant cannot show a turn, and about 11 s of this 71 s
   demo is a robot standing still turning.
 * No robot moves further between two frames than `V_FAST * dt` allows.
+* The drawn road must match the driven route. The cop's heading sweeps
+  through ~90 degrees at E while it follows the fillet; a straight spine drawn
+  to the rail would show the robot leaving the road it is following.
 * 4 signs. None at the hub. The repo's `stop_sign.SIGN_APPROACHES` puts two at
   the hub and `sim/visualize.py` draws them there; that is the clutter this
   replaces, and it must not be reused.

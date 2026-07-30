@@ -206,6 +206,9 @@
       <div class="card">
         <h2>Cars</h2>
         <div id="agents"></div>
+        <div id="clearance" class="mono"
+             style="border-top:1px solid var(--rule);margin-top:9px;padding-top:8px;
+                    font-size:11px;color:var(--ink-3)"></div>
       </div>
       <div class="card">
         <h2>This trace</h2>
@@ -220,7 +223,29 @@
       <p>A car on a single line cannot round a square crossing: it stops, settles, and
       <strong>pivots in place</strong>. Heading is a real output of the trace, so a pivoting
       car swings on this page instead of snapping. While it turns, the ghost outline is where
-      its nose was when the pivot began and the amber arc is how far round it has come.</p>
+      its nose was when the pivot began and the amber arc is how far round it has come.
+      The hub is the <strong>only</strong> square crossing here: at E and W the cross road
+      runs out and splits into two quarter arcs that sweep into the rail, so a car rounds
+      those by following the line and pays no pivot at all.</p>
+    </div>
+    <div class="note">
+      <h3>Two lobes, not a lap</h3>
+      <p>The rail between the two arc tangent points at each end <strong>is not on the
+      mat</strong> &mdash; both arcs meet the middle road at a single <strong>cusp</strong>,
+      and the gap between them is bare navy. So the outside is not a circuit: it is an upper
+      lobe and a lower lobe sharing the middle road, each one a closed loop through its own
+      pair of arcs. A car coming down the right-hand rail has to curve inward; it cannot
+      carry on through E. <strong>E and W are labels, not junctions</strong>, drawn hollow
+      because no road passes through either.</p>
+    </div>
+    <div class="note">
+      <h3>The cars are drawn full size</h3>
+      <p>Every car is its measured footprint, oriented by its own heading, so the clearance
+      between two of them is something you can see rather than take on trust. A capture is a
+      cop <em>stopping short</em> of a robber. If any two bodies ever occupy the same space
+      in this trace, there is a banner at the top of this page saying so and naming the
+      worst instant &mdash; a picture that quietly stacks two cars is a picture that hides
+      the bug.</p>
     </div>
     <div class="note">
       <h3>Four signs, all at the corners</h3>
@@ -307,6 +332,78 @@ function stepLabel(r, i) {
 const cv = document.getElementById('mat');
 const ctx = cv.getContext('2d');
 
+/* EVERY driveable centreline in the trace, in one list, so the extent, the
+   drawing and the node test cannot disagree about what a road is.
+
+   THE MAT IS TWO LOBES, NOT A LAP. `cross_h` is the straight SPINE only and
+   stops short of the rail at +/-SPOKE_EC_STRAIGHT; two quarter arcs per end --
+   `fillets`, in the order NE, SE, NW, SW -- carry it round into the rail
+   tangentially, and BOTH START ON THE SAME POINT, the cusp. The rail between the
+   two tangent points does not exist on the printed mat, so `mat.outer` is a LIST
+   of open runs, one per lobe, each ending on a tangent point. A car coming down
+   the right rail must curve into the spine; it cannot continue through E, and
+   there is no lap around the outside to run.
+
+   That is also why a cop pays no pivot at E or W and line-follows the curve
+   instead, and why the hub is the only square four-way on the mat.
+
+   A trace written before this carries one flat CLOSED polyline, and one written
+   before the fillets carries no `fillets` at all. Both still draw, exactly as
+   they describe themselves, under a banner saying so. Nothing here invents a
+   road the trace does not carry, and nothing here quietly deletes one either. */
+const OUTER = (function () {
+  const o = M.outer;
+  if (!Array.isArray(o) || !o.length) return { runs: [], legacy: false };
+  if (Array.isArray(o[0]) && Array.isArray(o[0][0]))
+    return { runs: o.filter(r => Array.isArray(r) && r.length > 1), legacy: false };
+  return { runs: [o], legacy: true };        // one closed lap: a pre-cusp trace
+})();
+const FILLETS = (M.fillets || []).filter(a => a && a.length > 1);
+function ROADS() {
+  const out = [];
+  OUTER.runs.forEach(p => out.push(p));
+  [M.cross_h, M.cross_v].forEach(p => { if (p && p.length > 1) out.push(p); });
+  FILLETS.forEach(a => out.push(a));
+  return out;
+}
+/* Only a pre-cusp rim closes. A lobe's rim run is OPEN -- it stops at a fillet
+   tangent point and the arc takes over -- so closing it would draw the very
+   segment of rail the mat does not have. */
+const CLOSED = p => OUTER.legacy && p === OUTER.runs[0];
+
+/* Which named node is a real JUNCTION and which is only a nominal centre --
+   decided from the trace, not from the name: a junction is a place where two or
+   more of the roads above meet. C, N and S have two apiece. E and W have NONE:
+   the cross road curves away CORNER_R short of them and the rail that used to
+   pass through them has been deleted, so both sit in open navy. They stay on
+   the page, since they are the schema's names for those places, but drawn
+   hollow and faint: neither is somewhere a car arrives, and neither is
+   somewhere a car can be. */
+const JUNCTION = (function () {
+  const tol = Math.max(ROAD_W, 0.5);
+  const touches = (n, pts, close) => {
+    const last = close ? pts.length - 1 : pts.length - 2;
+    for (let i = 0; i <= last; i++) {
+      const b = pts[(i + 1) % pts.length];
+      const ax = pts[i][0], ay = pts[i][1];
+      const dx = b[0] - ax, dy = b[1] - ay;
+      const den = dx * dx + dy * dy;
+      let u = den <= 0 ? 0 : ((n[0] - ax) * dx + (n[1] - ay) * dy) / den;
+      u = u < 0 ? 0 : (u > 1 ? 1 : u);
+      const ex = n[0] - (ax + u * dx), ey = n[1] - (ay + u * dy);
+      if (Math.sqrt(ex * ex + ey * ey) <= tol) return true;
+    }
+    return false;
+  };
+  const out = {};
+  Object.keys(M.nodes || {}).forEach(k => {
+    let hits = 0;
+    ROADS().forEach(p => { if (touches(M.nodes[k], p, CLOSED(p))) hits++; });
+    out[k] = hits >= 2;
+  });
+  return out;
+})();
+
 /* The vinyl itself: the loop's own bounding box, plus the navy margin and the
    gold edge the mat is printed with. Those two are DECORATION, taken as
    proportions of the loop off the mat photograph -- the trace carries no margin
@@ -314,10 +411,10 @@ const ctx = cv.getContext('2d');
    Everything the robots interact with is drawn from the trace. */
 const LOOP = (function () {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  (M.outer || []).forEach(q => {
+  OUTER.runs.forEach(run => run.forEach(q => {
     if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0];
     if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1];
-  });
+  }));
   if (!isFinite(x0)) return null;
   return { x0: x0, y0: y0, x1: x1, y1: y1, w: x1 - x0, h: y1 - y0 };
 })();
@@ -336,7 +433,7 @@ const EXT = (function () {
     if (x < x0) x0 = x; if (x > x1) x1 = x;
     if (y < y0) y0 = y; if (y > y1) y1 = y;
   };
-  [M.outer, M.cross_h, M.cross_v].forEach(p => (p || []).forEach(q => add(q[0], q[1])));
+  ROADS().forEach(p => p.forEach(q => add(q[0], q[1])));
   Object.keys(M.nodes || {}).forEach(k => add(M.nodes[k][0], M.nodes[k][1]));
   if (M.bank) { add(M.bank.x, M.bank.y); add(M.bank.x + M.bank.w, M.bank.y + M.bank.h); }
   (M.signs || []).forEach(s => add(s.x, s.y));
@@ -373,17 +470,27 @@ function poly(pts, close) {
   if (close) ctx.closePath();
 }
 
-function road(pts, close) {
+/* Casing and tape are two PASSES over the whole network, not two strokes per
+   road. Per-road, the next road's dark casing lands on top of the last one's
+   white tape and every crossing, every fillet tangent and -- worst of all -- the
+   CUSP picks up a dark nick. The cusp is the sharpest join on this mat: the
+   spine and BOTH arcs end on one point, and a rim run ends on each tangent
+   point, so five polylines meet across the two ends and any seam shows exactly
+   where the eye is. Casing for all of them, then tape for all of them, round
+   caps, and the joins close. */
+function roadStroke(pts, close, style, w) {
   if (!pts || pts.length < 2) return;
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  poly(pts, close);                               // dark casing, then the tape
-  ctx.strokeStyle = 'rgba(0,0,0,.30)';
-  ctx.lineWidth = Math.max(2, (ROAD_W + 0.9) * sc);
-  ctx.stroke();
   poly(pts, close);
-  ctx.strokeStyle = C_LINE;
-  ctx.lineWidth = Math.max(1.2, ROAD_W * sc);
+  ctx.strokeStyle = style;
+  ctx.lineWidth = w;
   ctx.stroke();
+}
+
+function drawRoads(roads) {
+  roads.forEach(p => roadStroke(p, CLOSED(p), 'rgba(0,0,0,.30)',
+                                Math.max(2, (ROAD_W + 0.9) * sc)));
+  roads.forEach(p => roadStroke(p, CLOSED(p), C_LINE, Math.max(1.2, ROAD_W * sc)));
 }
 
 function roundRect(x, y, w, h, r) {
@@ -479,17 +586,21 @@ function drawMat() {
     ctx.textBaseline = 'alphabetic';
   }
 
-  road(M.outer, true);
-  road(M.cross_h, false);
-  road(M.cross_v, false);
+  drawRoads(ROADS());
 
   Object.keys(M.nodes || {}).forEach(k => {
-    const n = M.nodes[k];
+    const n = M.nodes[k], real = JUNCTION[k];
     ctx.beginPath();
-    ctx.arc(X(n[0]), Y(n[1]), Math.max(1.6, .38 * sc), 0, 2 * Math.PI);
-    ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,.55)';
-    ctx.font = '600 ' + Math.max(8, 1.35 * sc) + 'px ui-monospace,Menlo,monospace';
+    ctx.arc(X(n[0]), Y(n[1]), Math.max(real ? 1.6 : 1, (real ? .38 : .24) * sc),
+            0, 2 * Math.PI);
+    if (real) { ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fill(); }
+    else {                                          // hollow: nothing meets here
+      ctx.strokeStyle = 'rgba(255,255,255,.35)';
+      ctx.lineWidth = Math.max(.8, .1 * sc); ctx.stroke();
+    }
+    ctx.fillStyle = real ? 'rgba(255,255,255,.55)' : 'rgba(255,255,255,.28)';
+    ctx.font = '600 ' + Math.max(real ? 8 : 7, (real ? 1.35 : 1.05) * sc) +
+               'px ui-monospace,Menlo,monospace';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText(k, X(n[0]) + 1.5 * sc, Y(n[1]) - 1.5 * sc);
     ctx.textBaseline = 'alphabetic';
@@ -574,6 +685,58 @@ function drawPivot(r, ag) {
   ctx.closePath();
   ctx.fillStyle = amber;
   ctx.fill();
+}
+
+/* ---- bodies ---------------------------------------------------------------
+   Four cars with footprints, not four points. Two 11 x 10 cm cars at ninety
+   degrees at a junction is exactly the case a bounding circle gets wrong, so
+   this is the separating-axis theorem on ORIENTED rectangles: the same
+   rectangle bodyPath draws, measured rather than eyeballed.
+
+   The number it produces is about the PAIR, so it is reported in the panel next
+   to the mat and NEVER drawn on it. Nothing goes between a cop and a robber. */
+function corners(x, y, deg) {
+  const a = deg * Math.PI / 180;
+  const ux = Math.cos(a), uy = Math.sin(a), px = -uy, py = ux;
+  const hl = RL / 2, hw = RW / 2;
+  return [[1,1],[1,-1],[-1,-1],[-1,1]].map(s =>
+    [x + s[0]*hl*ux + s[1]*hw*px, y + s[0]*hl*uy + s[1]*hw*py]);
+}
+function penetration(A, B) {
+  let best = Infinity;
+  for (const poly of [A, B]) {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      let nx = -(b[1] - a[1]), ny = b[0] - a[0];
+      const L = Math.hypot(nx, ny); if (!L) continue;
+      nx /= L; ny /= L;
+      const pa = A.map(p => nx*p[0] + ny*p[1]), pb = B.map(p => nx*p[0] + ny*p[1]);
+      const ov = Math.min(Math.max(...pa), Math.max(...pb)) -
+                 Math.max(Math.min(...pa), Math.min(...pb));
+      if (ov <= 0) return 0;
+      if (ov < best) best = ov;
+    }
+  }
+  return best === Infinity ? 0 : best;
+}
+function segGap(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], den = dx*dx + dy*dy;
+  let t = den <= 0 ? 0 : ((p[0]-a[0])*dx + (p[1]-a[1])*dy) / den;
+  t = t < 0 ? 0 : (t > 1 ? 1 : t);
+  return Math.hypot(p[0] - (a[0] + t*dx), p[1] - (a[1] + t*dy));
+}
+function bodyGap(A, B) {
+  if (penetration(A, B) > 0) return 0;
+  let best = Infinity;
+  for (let i = 0; i < A.length; i++) {
+    const a0 = A[i], a1 = A[(i + 1) % A.length];
+    for (let j = 0; j < B.length; j++) {
+      const b0 = B[j], b1 = B[(j + 1) % B.length];
+      best = Math.min(best, segGap(a0, b0, b1), segGap(a1, b0, b1),
+                            segGap(b0, a0, a1), segGap(b1, a0, a1));
+    }
+  }
+  return best;
 }
 
 const TRAIL_MS = 2500;
@@ -820,6 +983,23 @@ function render() {
     segs[r].ph.style.left = (100 * Math.min(t, TOTAL) / TOTAL) + '%';
   }
   document.getElementById('ph-head').style.left = (100 * Math.min(t, TOTAL) / TOTAL) + '%';
+
+  /* Closest two bodies RIGHT NOW, in the panel and not on the mat. */
+  const boxes = f.a.map(ag => corners(ag.x, ag.y, ag.deg));
+  let bg = Infinity, bpen = 0, who = '';
+  for (let i = 0; i < NR; i++) for (let j = i + 1; j < NR; j++) {
+    const pen = penetration(boxes[i], boxes[j]);
+    const g = pen > 0 ? -pen : bodyGap(boxes[i], boxes[j]);
+    if (g < bg) { bg = g; bpen = pen; who = ROLES[i] + ' / ' + ROLES[j]; }
+  }
+  const cl = document.getElementById('clearance');
+  if (!isFinite(bg)) { cl.textContent = ''; }
+  else if (bpen > 0) {
+    cl.innerHTML = '<span style="color:var(--robber);font-weight:700">BODIES OVERLAP ' +
+                   bpen.toFixed(2) + ' cm</span> &middot; ' + who;
+  } else {
+    cl.textContent = 'closest bodies ' + bg.toFixed(1) + ' cm — ' + who;
+  }
 }
 
 /* ---- honesty --------------------------------------------------------------
@@ -845,6 +1025,29 @@ function render() {
   }
   if (META.geometry_warning) {
     add('<b>GEOMETRY WARNING (from the trace).</b> ' + String(META.geometry_warning));
+  }
+  /* Decided from the DATA, not from a flag the exporter passed in, so the page
+     is right about its own drawing even if it is opened on its own. */
+  if (OUTER.legacy) {
+    add('<b>PRE-CUSP TRACE — THE RIM DRAWN HERE IS NOT ON THE MAT.</b> ' +
+        '<code>mat.outer</code> arrived as one <strong>closed lap</strong> of ' +
+        OUTER.runs[0].length + ' points. The printed mat has no such lap: the rail ' +
+        'between the two arc tangent points at each end is <strong>deleted</strong>, the ' +
+        'arcs meet the middle road at a cusp, and the outside is two lobes. This page ' +
+        'draws exactly what the trace states, so E and W below show a continuous rail ' +
+        'across what is really bare navy, and any route that runs it is driving over ' +
+        'nothing. Regenerate the trace (docs/mat_topology_v2.md).');
+  }
+  const BOD = EXP.bodies;
+  if (BOD && BOD.worst_at) {
+    add('<b>TWO CARS OCCUPY THE SAME SPACE.</b> ' + BOD.frames + ' frame(s) of this ' +
+        'trace have two bodies overlapping at the measured ' + BOD.len_cm.toFixed(1) +
+        ' × ' + BOD.wid_cm.toFixed(1) + ' cm footprint. Worst: <strong>' +
+        BOD.worst_cm.toFixed(2) + ' cm</strong> of interpenetration between ' +
+        BOD.worst_at.a + ' and ' + BOD.worst_at.b + ' at ' +
+        (BOD.worst_at.t_ms / 1000).toFixed(2) + ' s. Real cars cannot do that — the ' +
+        'ultrasonic stops them first — so the trace is describing something the mat ' +
+        'will not reproduce. Scrub to that instant and you can see it.');
   }
   if (EXP.warnings && EXP.warnings.length) {
     add('<b>THE TRACE DOES NOT FULLY MATCH THE CONTRACT.</b><ul>' +
@@ -875,7 +1078,12 @@ function render() {
     ['roles', ROLES.join(' ')],
     ['steps', String(SUM.steps)],
     ['signs', (M.signs || []).map(s => s.colour + ' ' + s.label).join(', ')],
-    ['car', EXP.robot.len_cm.toFixed(1) + ' × ' + EXP.robot.wid_cm.toFixed(1) + ' cm']
+    ['E / W ends', FILLETS.length ? 'cusp, ' + FILLETS.length + ' arcs'
+                                  : 'NO fillets in trace — drawn square'],
+    ['rim', OUTER.legacy ? 'ONE CLOSED LAP — pre-cusp'
+                         : OUTER.runs.length + ' open lobe run(s)'],
+    ['car', EXP.robot.len_cm.toFixed(1) + ' × ' + EXP.robot.wid_cm.toFixed(1) +
+            ' cm, drawn full size']
   ];
   document.getElementById('tracefacts').innerHTML = facts.map(
     f => '<div style="display:flex;gap:8px;justify-content:space-between">' +

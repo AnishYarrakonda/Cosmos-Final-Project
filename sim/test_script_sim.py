@@ -29,10 +29,43 @@ WHAT IT WILL NOT DO
   not passes.
 
 GEOMETRY HERE IS RECONSTRUCTED, NOT MEASURED, except where config says a number
-was taped. Two thresholds below are ASSUMED and say so in their own messages:
-the hub radius (taken as geometry.CORNER_R) and the pivot position tolerance
-(taken as twice robot.BAR_AHEAD_OF_AXIS, because the trace does not say whether
-x,y is the sensor bar or the wheel axis and a pivot about one moves the other).
+was taped. Four thresholds below are ASSUMED and say so in their own messages:
+the hub radius (taken as geometry.CORNER_R), the pivot position tolerance (taken
+as twice robot.BAR_AHEAD_OF_AXIS, because the trace does not say whether x,y is
+the sensor bar or the wheel axis and a pivot about one moves the other), the
+on-road tolerance in test_road_matches_route, which is derived from those same
+two unknowns plus the drawing resolution and prints its own derivation, and the
+body rectangle, which is taken as robot.LEN x robot.WID CENTRED on the reported
+(x,y) because that is what the player draws there.
+
+E AND W ARE CUSPS -- docs/mat_topology_v2.md, confirmed against a photograph of
+the printed mat on 2026-07-30, superseding everything earlier. The horizontal
+cross road does not tee into the rim and does not cross it either: it runs
+straight to (+/-SPOKE_EC_STRAIGHT, 0) and splits into two quarter arcs of radius
+CORNER_R that meet the rail tangentially at (+/-OUTER_W/2, +/-CORNER_R) -- and
+THE RAIL BETWEEN THOSE TWO TANGENT POINTS DOES NOT EXIST. Both arcs end on the
+same point, the cusp.
+
+    * mat.cross_h is the STRAIGHT SPINE ONLY.
+    * mat.fillets holds the four arcs, NE/SE/NW/SW, each ending on a cusp.
+    * mat.outer is a LIST of two OPEN polylines -- the upper rim run and the
+      lower rim run -- not one closed lap. The mat is two rounded lobes sharing
+      the spine and meeting at a cusp at each end.
+    * nodes.E and nodes.W sit in open navy where the deleted rail used to be.
+
+Checked here for its own sake AND as the thing the driven route is measured
+against, twice over: before the fillets existed the cop drove a curve at E while
+the mat drew a straight tee and nothing in this file noticed, and a route that
+is not RE-DERIVED for the cusp now drives ten centimetres of bare navy through
+E on every lap. test_deleted_rail_band holds the drawing to it and
+test_road_matches_route holds the agents to it.
+
+ROBOTS HAVE BODIES. Four 11 x 10 cm cars on a 90 x 61 cm mat is a packing
+problem, and treating them as points is how two of them come to occupy the same
+square inch. test_bodies_never_overlap is an ORIENTED-RECTANGLE test, not a
+bounding circle: the case that matters is two cars at ninety degrees to each
+other at a junction, which is exactly the case a circle test gets wrong, and a
+junction is exactly where they meet.
 """
 
 import argparse
@@ -153,8 +186,164 @@ def poly_dist(px, py, poly):
     return best
 
 
+def rect_dist(px, py, x0, y0, x1, y1):
+    """0 inside the box, otherwise the distance to its edge. The bank is an
+    AREA, not a line: a robber parked in it is not off the mat."""
+    dx = max(x0 - px, 0.0, px - x1)
+    dy = max(y0 - py, 0.0, py - y1)
+    return math.hypot(dx, dy)
+
+
+def poly_len(poly):
+    tot = 0.0
+    for i in range(len(poly) - 1):
+        tot += dist(poly[i][0], poly[i][1], poly[i + 1][0], poly[i + 1][1])
+    return tot
+
+
+def bearing(ax, ay, bx, by):
+    """Direction a->b in degrees, 0 = east, 90 = north."""
+    return math.degrees(math.atan2(by - ay, bx - ax))
+
+
 def is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+# --------------------------------------------------------------------------
+# THE RIM, NORMALISED -- one closed lap, or two open lobes
+# --------------------------------------------------------------------------
+
+def outer_runs(mat):
+    """(runs, legacy) -- mat.outer as a LIST of polylines, whichever shape it
+    arrived in.
+
+    docs/mat_topology_v2.md deletes the rail between the two fillet tangent
+    points at each end, so the rim is no longer a lap: it is an upper run and a
+    lower run, each open, each ending on a tangent point. A trace written before
+    that carries one FLAT closed polyline instead. It is handed back as a single
+    run with legacy=True, so every caller can still measure against it and say
+    what it is, rather than crashing on the shape or -- far worse -- quietly
+    measuring a lap that no longer exists.
+    """
+    outer = mat.get("outer")
+    if not isinstance(outer, list) or not outer:
+        return [], False
+    head = outer[0]
+    if isinstance(head, list) and head and isinstance(head[0], list):
+        return [p for p in outer
+                if isinstance(p, list) and len(p) >= 2], False
+    return [outer], True
+
+
+def runs_dist(px, py, runs):
+    """Distance to the nearest of several polylines."""
+    best = float("inf")
+    for poly in runs:
+        d = poly_dist(px, py, poly)
+        if d < best:
+            best = d
+    return best
+
+
+def fillet_envelope_x(sp, r, y):
+    """The greatest |x| ANY drawn road may reach at this height, or None above
+    the tangent point where the question does not arise.
+
+    Below |y| = CORNER_R the only road at that end of the mat is the fillet arc,
+    whose outer boundary is the circle of radius r about (+/-sp, +/-r):
+
+        |x| <= sp + sqrt(r^2 - (r - |y|)^2)
+
+    which equals OUTER_W/2 exactly at |y| = CORNER_R -- the tangent point -- and
+    nowhere else. Everything beyond it is inside the DELETED rail band. A
+    flattened arc's chords lie inside the circle, so a polyline arc satisfies
+    this as tightly as the true one does; no tape width has to be invented for
+    this to be exact.
+    """
+    ay = abs(y)
+    if ay >= r:
+        return None
+    return sp + math.sqrt(max(r * r - (r - ay) ** 2, 0.0))
+
+
+def band_excess(px, py, sp, r):
+    """How far past the fillet envelope a point sits, in cm. 0 when it is on
+    the drawable side, which includes everywhere with |y| >= CORNER_R."""
+    lim = fillet_envelope_x(sp, r, py)
+    if lim is None:
+        return 0.0
+    return max(0.0, abs(px) - lim)
+
+
+# --------------------------------------------------------------------------
+# BODIES -- oriented rectangles, because circles lie about cars at right angles
+# --------------------------------------------------------------------------
+
+def body_corners(x, y, deg, ln, wid):
+    """The four corners of a car, in world cm, in order round the rectangle.
+
+    ASSUMED: the reported (x,y) is the CENTRE of the body. The trace does not
+    say whether it is the sensor bar or the wheel axis -- the two are
+    robot.BAR_AHEAD_OF_AXIS apart along the nose -- but centring the rectangle
+    on it is what sim/script_player.py draws, so this checks the picture the
+    operator is looking at.
+    """
+    a = math.radians(deg)
+    ux, uy = math.cos(a), math.sin(a)
+    px, py = -uy, ux
+    hl, hw = ln / 2.0, wid / 2.0
+    out = []
+    for sx, sy in ((1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)):
+        out.append((x + sx * hl * ux + sy * hw * px,
+                    y + sx * hl * uy + sy * hw * py))
+    return out
+
+
+def rect_penetration(a, b):
+    """Overlap depth of two convex polygons in cm, 0 when they are clear.
+
+    Separating-axis theorem over both rectangles' edge normals. A bounding
+    CIRCLE would call two 11 x 10 cars 7.4 cm apart at a junction a collision
+    and two cars nose to tail 5 cm apart clear; this calls neither.
+    """
+    best = float("inf")
+    for poly in (a, b):
+        n = len(poly)
+        for i in range(n):
+            ax, ay = poly[i]
+            bx, by = poly[(i + 1) % n]
+            nx, ny = -(by - ay), (bx - ax)
+            ln = math.hypot(nx, ny)
+            if ln <= 0.0:
+                continue
+            nx, ny = nx / ln, ny / ln
+            pa = [nx * p[0] + ny * p[1] for p in a]
+            pb = [nx * p[0] + ny * p[1] for p in b]
+            ov = min(max(pa), max(pb)) - max(min(pa), min(pb))
+            if ov <= 0.0:
+                return 0.0
+            if ov < best:
+                best = ov
+    return 0.0 if best == float("inf") else best
+
+
+def rect_gap(a, b):
+    """Shortest distance between two convex polygons, 0 when they touch or
+    overlap. Edge against edge, which is the whole of it for convex shapes."""
+    if rect_penetration(a, b) > 0.0:
+        return 0.0
+    best = float("inf")
+    for i in range(len(a)):
+        a0, a1 = a[i], a[(i + 1) % len(a)]
+        for j in range(len(b)):
+            b0, b1 = b[j], b[(j + 1) % len(b)]
+            for p, q0, q1 in ((a0, b0, b1), (a1, b0, b1),
+                              (b0, a0, a1), (b1, a0, a1)):
+                d = seg_dist(p[0], p[1], q0[0], q0[1], q1[0], q1[1])
+                if d < best:
+                    best = d
+    return best
 
 
 # --------------------------------------------------------------------------
@@ -313,6 +502,15 @@ def test_clock(tr, P, excerpt, excerpt_why):
 # --------------------------------------------------------------------------
 
 def test_mat(tr, sd):
+    """Returns (filleted, runs, legacy_rim).
+
+    filleted     -- the trace draws the four arcs, so the on-road check
+                    downstream has a drawn curve at E and W to hold the route to
+    runs         -- mat.outer normalised to a list of polylines
+    legacy_rim   -- mat.outer arrived as ONE CLOSED LAP, i.e. the trace predates
+                    the cusp topology and everything that depends on the rim
+                    being two open lobes has to say so rather than measure it
+    """
     print("\nThe mat")
 
     mat = tr["mat"]
@@ -323,7 +521,7 @@ def test_mat(tr, sd):
                            "signs") if k not in mat]
     if not check("mat carries outer/cross_h/cross_v/nodes/bank/signs",
                  not missing, "missing " + str(missing)):
-        return
+        return False, [], False
 
     # Nodes come straight from config. Getting them from anywhere else -- the
     # inches-based layout.NODE_XY of the adaptive stack, say -- would put the
@@ -341,38 +539,483 @@ def test_mat(tr, sd):
             break
     check("nodes match config scripted_demo.nodes exactly", not bad, bad)
 
-    outer = mat["outer"]
-    closed = len(outer) > 4 and abs(outer[0][0] - outer[-1][0]) <= EPS \
-        and abs(outer[0][1] - outer[-1][1]) <= EPS
-    check("the outer rim is a closed polyline", closed,
-          "%d points, ends %r / %r" % (len(outer), outer[0], outer[-1]))
-
+    # THE RIM IS NOT A LAP. docs/mat_topology_v2.md deletes the rail between the
+    # two fillet tangent points at each end, so mat.outer is an UPPER run and a
+    # LOWER run, each open, each ending on a tangent point at
+    # (+/-OUTER_W/2, +/-CORNER_R). The old assertion that it closed is gone: it
+    # would now pass exactly the trace this file exists to reject, a mat still
+    # drawing a continuous rail straight through the cusp.
+    runs, legacy = outer_runs(mat)
     hw = geo["OUTER_W"] / 2.0
     hh = geo["OUTER_H"] / 2.0
-    max_x = max(abs(p[0]) for p in outer)
-    max_y = max(abs(p[1]) for p in outer)
+    r = geo["CORNER_R"]
+    real = tr["meta"].get("source") == "robot/script.py"
+    why_legacy = ("mat.outer is one flat closed polyline, so this trace "
+                  "predates the cusp topology of docs/mat_topology_v2.md")
+
+    label = "mat.outer is a LIST of open rim runs, not one closed lap"
+    if not legacy:
+        check(label, True)
+    elif real:
+        check(label, False,
+              "a robot/script.py playback must carry two OPEN rim runs: the "
+              "rail between (+/-%.1f, -%.1f) and (+/-%.1f, +%.1f) is DELETED "
+              "and the mat is two lobes meeting at a cusp. Got one closed "
+              "polyline of %d points." % (hw, r, hw, r, len(runs[0])))
+    else:
+        skip(label, why_legacy)
+
+    labels = [
+        "exactly 2 rim runs, an upper and a lower, neither closed",
+        "every rim run ends on a fillet tangent point (+/-OUTER_W/2, "
+        "+/-CORNER_R)",
+    ]
+    if legacy:
+        for lab in labels:
+            skip(lab, why_legacy)
+    else:
+        shape = ""
+        if len(runs) != 2:
+            shape = "mat.outer holds %d usable run(s); the topology has two, " \
+                    "one per lobe" % len(runs)
+        else:
+            for k, run in enumerate(runs):
+                if dist(run[0][0], run[0][1],
+                        run[-1][0], run[-1][1]) <= EPS:
+                    shape = "rim run %d closes on itself; a lobe's rim run is " \
+                            "OPEN -- it stops at the cusp's tangent point" % k
+                    break
+        if not check(labels[0], not shape, shape):
+            skip(labels[1], "mat.outer is not 2 usable open runs")
+        else:
+            # The four tangent points, and each run must own one pair of them:
+            # the upper run both +CORNER_R ends, the lower run both -CORNER_R.
+            want = {}
+            for run in runs:
+                ends = sorted([tuple(run[0]), tuple(run[-1])])
+                for sy, nm in ((1.0, "upper"), (-1.0, "lower")):
+                    tgt = sorted([(-hw, sy * r), (hw, sy * r)])
+                    off = max(dist(ends[i][0], ends[i][1],
+                                   tgt[i][0], tgt[i][1]) for i in (0, 1))
+                    if off <= EPS:
+                        want[nm] = True
+            bad = ""
+            if len(want) != 2:
+                bad = "runs end %s; wanted one run on (+/-%.1f, +%.1f) and one " \
+                      "on (+/-%.1f, -%.1f)" % (
+                          [[run[0], run[-1]] for run in runs], hw, r, hw, r)
+            check(labels[1], not bad, bad)
+
+    max_x = max(abs(p[0]) for run in runs for p in run) if runs else 0.0
+    max_y = max(abs(p[1]) for run in runs for p in run) if runs else 0.0
     check("the rim spans OUTER_W x OUTER_H and no further",
           abs(max_x - hw) <= EPS and abs(max_y - hh) <= EPS,
           "extent %.3f x %.3f, config %.3f x %.3f" % (max_x, max_y, hw, hh))
 
-    for key, ends in (("cross_h", ("W", "E")), ("cross_v", ("S", "N"))):
-        poly = mat[key]
+    # cross_v is untouched by the fillets: rail to rail, straight, through C.
+    poly = mat["cross_v"]
+    a = (poly[0][0], poly[0][1])
+    b = (poly[-1][0], poly[-1][1])
+    want = [tuple(nodes["S"]), tuple(nodes["N"])]
+    got_ok = (min(dist(a[0], a[1], want[0][0], want[0][1]),
+                  dist(a[0], a[1], want[1][0], want[1][1])) <= EPS
+              and min(dist(b[0], b[1], want[0][0], want[0][1]),
+                      dist(b[0], b[1], want[1][0], want[1][1])) <= EPS
+              and dist(a[0], a[1], b[0], b[1]) > EPS)
+    through_hub = poly_dist(nodes["C"][0], nodes["C"][1], poly) <= EPS
+    check("cross_v runs S..N through the hub", got_ok and through_hub,
+          "ends %r %r, hub distance %.4f" % (
+              a, b, poly_dist(nodes["C"][0], nodes["C"][1], poly)))
+
+    # Whether this trace is on the filleted contract at all. A playback of
+    # robot/script.py that carries no fillets is BROKEN, not old: the schema
+    # says four arcs and the script drives them. Anything else -- the synthetic
+    # sample, an excerpt written before the change -- gets a SKIP and says so.
+    filleted = "fillets" in mat
+    why_not = ("trace declares source %r and carries no mat.fillets, so it "
+               "predates the filleted-E/W contract"
+               % (tr["meta"].get("source"),))
+    if filleted:
+        check("mat.fillets is present -- E and W are filleted, not teed", True)
+    elif real:
+        check("mat.fillets is present -- E and W are filleted, not teed", False,
+              "a robot/script.py playback must carry mat.fillets: cross_h is "
+              "the spine only and the road curves into the rail on four arcs")
+        why_not = "mat.fillets is missing from this trace"
+    else:
+        skip("mat.fillets is present -- E and W are filleted, not teed", why_not)
+
+    # cross_h is now the STRAIGHT SPINE ONLY. It stops at the fillet tangent
+    # points and does NOT reach W/E at +/-OUTER_W/2 -- nothing passes through
+    # those nodes at all, so a spine drawn to them is a road no robot drives.
+    sp = geo["SPOKE_EC_STRAIGHT"]
+    label = "cross_h is the spine only: +/-SPOKE_EC_STRAIGHT at y=0, via the hub"
+    if not filleted:
+        skip(label, why_not)
+    else:
+        poly = mat["cross_h"]
         a = (poly[0][0], poly[0][1])
         b = (poly[-1][0], poly[-1][1])
-        want = [tuple(nodes[ends[0]]), tuple(nodes[ends[1]])]
-        got_ok = (min(dist(a[0], a[1], want[0][0], want[0][1]),
-                      dist(a[0], a[1], want[1][0], want[1][1])) <= EPS
-                  and min(dist(b[0], b[1], want[0][0], want[0][1]),
-                          dist(b[0], b[1], want[1][0], want[1][1])) <= EPS
-                  and dist(a[0], a[1], b[0], b[1]) > EPS)
-        through_hub = poly_dist(nodes["C"][0], nodes["C"][1], poly) <= EPS
-        check("%s runs %s..%s through the hub" % (key, ends[0], ends[1]),
-              got_ok and through_hub,
-              "ends %r %r, hub distance %.4f" % (
-                  a, b, poly_dist(nodes["C"][0], nodes["C"][1], poly)))
+        ends_ok = (min(dist(a[0], a[1], -sp, 0.0),
+                       dist(a[0], a[1], sp, 0.0)) <= EPS
+                   and min(dist(b[0], b[1], -sp, 0.0),
+                           dist(b[0], b[1], sp, 0.0)) <= EPS
+                   and dist(a[0], a[1], b[0], b[1]) > EPS)
+        over = [p for p in poly if abs(p[0]) > sp + EPS or abs(p[1]) > EPS]
+        hub_d = poly_dist(nodes["C"][0], nodes["C"][1], poly)
+        check(label, ends_ok and not over and hub_d <= EPS,
+              "ends %r %r (wanted +/-%.3f, 0), %d point(s) off the spine %r, "
+              "hub distance %.4f" % (a, b, sp, len(over), over[:2], hub_d))
 
+    test_fillets(mat, sd, filleted, why_not, runs)
+    test_deleted_rail_band(mat, sd, runs, legacy, why_legacy)
+    test_ew_nodes_are_off_road(mat, sd, runs, filleted, legacy, why_legacy)
     test_signs(mat, sd)
     test_bank(mat, sd)
+    return filleted, runs, legacy
+
+
+# --------------------------------------------------------------------------
+# THE FILLETS -- docs/script_trace_schema.md, "E and W are FILLETED"
+# --------------------------------------------------------------------------
+
+def _fillet_specs(sd):
+    """What config says the four arcs are, in the schema's declared order
+    NE, SE, NW, SW.
+
+    Each entry is (name, start, end, centre, out_x, out_y). Every coordinate is
+    pinned by exactly two config numbers, SPOKE_EC_STRAIGHT and CORNER_R, which
+    is what makes the closure identity below load-bearing: the arc starts on the
+    spine end, is centred CORNER_R off it at right angles, and lands on the rail
+    at OUTER_W/2 only because the two add up.
+    """
+    geo = sd["geometry"]
+    sp = geo["SPOKE_EC_STRAIGHT"]
+    r = geo["CORNER_R"]
+    hw = geo["OUTER_W"] / 2.0
+    out = []
+    for name, sx, sy in (("NE", 1.0, 1.0), ("SE", 1.0, -1.0),
+                         ("NW", -1.0, 1.0), ("SW", -1.0, -1.0)):
+        out.append((name, (sx * sp, 0.0), (sx * hw, sy * r), (sx * sp, sy * r),
+                    sx, sy))
+    return out
+
+
+def test_fillets(mat, sd, filleted, why_not, runs):
+    """The road curves into the rail; it does not tee into it and it does not
+    cross it. A cop rounds E by LINE-FOLLOWING, which is why the patrol pays no
+    pivot there and why the heading sweeps ~90 degrees with the wheels still
+    turning. Both arcs at an end START on the same point -- the cusp at
+    (+/-SPOKE_EC_STRAIGHT, 0), where the spine ends -- and that is the sharpest
+    join on the mat."""
+    geo = sd["geometry"]
+    sp = geo["SPOKE_EC_STRAIGHT"]
+    r = geo["CORNER_R"]
+    hw = geo["OUTER_W"] / 2.0
+
+    # Pure config, so it is checked whatever the trace carries. If an edit ever
+    # breaks the closure the drawn mat and the driven route diverge SILENTLY:
+    # the timeline charges leg A6 for an arc that no longer lands on the rail,
+    # and the only symptom is a cop that arrives somewhere else.
+    check("SPOKE_EC_STRAIGHT + CORNER_R == OUTER_W/2 -- the closure identity",
+          abs(sp + r - hw) <= EPS,
+          "%.3f + %.3f = %.3f, OUTER_W/2 = %.3f (leg A6 is now the wrong "
+          "length)" % (sp, r, sp + r, hw))
+    check("FILLET_ARC is the quarter circumference of CORNER_R",
+          abs(geo["FILLET_ARC"] - math.pi * r / 2.0) <= EPS,
+          "FILLET_ARC=%.5f, pi/2 * CORNER_R = %.5f" % (
+              geo["FILLET_ARC"], math.pi * r / 2.0))
+
+    labels = [
+        "fillets: exactly 4 polylines of 3+ points, NE/SE/NW/SW",
+        "every fillet runs cusp -> rail tangent point, in the declared order",
+        "every fillet is a true CORNER_R arc about its own centre",
+        "every fillet leaves the spine flat and meets the rail square",
+        "every fillet is FILLET_ARC long, less the flattening deficit",
+        "no gap at E or W: cusp == both fillet starts, fillet end on a rim run",
+        "both arcs at an end land on ONE cusp at (+/-SPOKE_EC_STRAIGHT, 0)",
+    ]
+    if not filleted:
+        for lab in labels:
+            skip(lab, why_not)
+        return
+
+    fills = mat["fillets"]
+    specs = _fillet_specs(sd)
+
+    shape = ""
+    if not isinstance(fills, list) or len(fills) != 4:
+        shape = "mat.fillets is %r with %s entries, wanted a list of 4" % (
+            type(fills).__name__,
+            len(fills) if isinstance(fills, list) else "?")
+    else:
+        for k, f in enumerate(fills):
+            if not isinstance(f, list) or len(f) < 3:
+                shape = "fillet %d has %s point(s); a 2-point arc is a chord" % (
+                    k, len(f) if isinstance(f, list) else "?")
+                break
+            for p in f:
+                if not (isinstance(p, list) and len(p) == 2
+                        and is_num(p[0]) and is_num(p[1])):
+                    shape = "fillet %d has a non-point %r" % (k, p)
+                    break
+            if shape:
+                break
+    if not check(labels[0], not shape, shape):
+        for lab in labels[1:]:
+            skip(lab, "mat.fillets is not 4 usable polylines")
+        return
+
+    # ENDS. The order is declared by the schema, so it is checked positionally:
+    # a trace that draws all four arcs correctly but lists them SW-first hands
+    # the player four arcs it will attach to the wrong ends.
+    bad = ""
+    for k, (name, start, end, _c, _ox, _oy) in enumerate(specs):
+        f = fills[k]
+        d0 = dist(f[0][0], f[0][1], start[0], start[1])
+        d1 = dist(f[-1][0], f[-1][1], end[0], end[1])
+        if d0 > EPS or d1 > EPS:
+            bad = ("fillet %d (%s) runs %r -> %r; wanted the spine end %r -> "
+                   "the rail %r" % (k, name, f[0], f[-1], list(start),
+                                    list(end)))
+            break
+    check(labels[1], not bad, bad)
+
+    # RADIUS, and a MONOTONE quarter turn. Equidistance alone would accept the
+    # 270-degree major arc through the middle of the mat, which has the right
+    # endpoints and the right centre and is three times too long.
+    # The sweep telescopes to (last angle - first angle), so its only error is
+    # the two endpoints', which is EPS/r radians each.
+    ang_eps = math.degrees(EPS / r) * 2.0
+    bad = ""
+    worst_r = 0.0
+    for k, (name, _s, _e, c, _ox, _oy) in enumerate(specs):
+        f = fills[k]
+        swept = 0.0
+        sign = 0.0
+        for j, p in enumerate(f):
+            e = abs(dist(p[0], p[1], c[0], c[1]) - r)
+            if e > worst_r:
+                worst_r = e
+            if e > EPS and not bad:
+                bad = ("fillet %d (%s) point %d %r is %.3f cm from the centre "
+                       "%r, not CORNER_R=%.3f" % (
+                           k, name, j, p, dist(p[0], p[1], c[0], c[1]),
+                           list(c), r))
+            if j:
+                d = ang_delta(bearing(c[0], c[1], p[0], p[1]),
+                              bearing(c[0], c[1], f[j - 1][0], f[j - 1][1]))
+                if sign == 0.0:
+                    sign = 1.0 if d > 0 else -1.0
+                if d * sign <= 0 and not bad:
+                    bad = "fillet %d (%s) doubles back at point %d" % (
+                        k, name, j)
+                swept += d
+        if abs(abs(swept) - 90.0) > ang_eps and not bad:
+            bad = "fillet %d (%s) sweeps %.3f deg about its centre, not 90" % (
+                k, name, swept)
+    check(labels[2], not bad,
+          bad + ("  (worst radius error %.4f cm)" % worst_r if bad else ""))
+
+    # TANGENCY, both ends, and it is not implied by the arc check for a reader:
+    # a fillet that is the right length but joins at an angle is a KINK, and a
+    # kink is a corner the line follower cannot drive -- it arrives at the join
+    # pointing somewhere the road does not go. The allowance is half the
+    # polyline's own angular step, because the chord of a flattened arc leaves
+    # its endpoint exactly that far off the true tangent, and it is computed
+    # from the SEGMENT COUNT rather than from the points, so a corrupted fillet
+    # cannot widen its own tolerance.
+    bad = ""
+    for k, (name, _s, _e, _c, ox, oy) in enumerate(specs):
+        f = fills[k]
+        step = 90.0 / (len(f) - 1) / 2.0
+        for a, b, want, where in (
+                (f[0], f[1], 0.0 if ox > 0 else 180.0, "leaves the spine"),
+                (f[-2], f[-1], 90.0 if oy > 0 else -90.0, "meets the rail")):
+            chord = dist(a[0], a[1], b[0], b[1])
+            # EPS is coordinate slack, so it swings a chord's bearing by at
+            # most EPS/chord radians at each end. Nothing else is allowed.
+            allow = step + (math.degrees(2.0 * EPS / chord) if chord > 0 else
+                            180.0)
+            got = bearing(a[0], a[1], b[0], b[1])
+            if abs(ang_delta(got, want)) > allow:
+                bad = ("fillet %d (%s) %s on %.2f deg, not %.0f (allowed "
+                       "%.2f) -- a kink the line follower cannot drive" % (
+                           k, name, where, got, want, allow))
+                break
+        if bad:
+            break
+    check(labels[3], not bad, bad)
+
+    # LENGTH. A flattened arc is always SHORTER than the arc it draws, by
+    # exactly the amount a uniform n-chord inscription loses, and that deficit
+    # is the whole allowance -- ASSUMED uniform sampling, which is what
+    # trace.ARC_POINTS produces. Longer than FILLET_ARC is never legitimate.
+    bad = ""
+    for k, (name, _s, _e, _c, _ox, _oy) in enumerate(specs):
+        f = fills[k]
+        n = len(f) - 1
+        want = 2.0 * n * r * math.sin(math.pi / (4.0 * n))
+        got = poly_len(f)
+        if got < want - EPS or got > geo["FILLET_ARC"] + EPS:
+            bad = ("fillet %d (%s) is %.4f cm; FILLET_ARC is %.4f and %d "
+                   "chords of it measure %.4f" % (
+                       k, name, got, geo["FILLET_ARC"], n, want))
+            break
+    check(labels[4], not bad, bad)
+
+    # NO GAP. Three roads meet at each end of the spine -- the spine and both
+    # arcs, all on the cusp -- and the robot drives from one onto the next
+    # without stopping; a millimetre of daylight at the join is a road that ends
+    # in the air. The far end lands on a RIM RUN, and which of the two runs is
+    # not this check's business: the upper arcs land on the upper run and the
+    # lower arcs on the lower one, and that falls out of the tangent-point check
+    # in test_mat.
+    poly = mat["cross_h"]
+    bad = ""
+    for k, (name, start, end, _c, _ox, _oy) in enumerate(specs):
+        f = fills[k]
+        d_spine = min(dist(f[0][0], f[0][1], poly[0][0], poly[0][1]),
+                      dist(f[0][0], f[0][1], poly[-1][0], poly[-1][1]))
+        if d_spine > EPS:
+            bad = "fillet %d (%s) starts %.4f cm from the nearer spine end" % (
+                k, name, d_spine)
+            break
+        d_rim = runs_dist(f[-1][0], f[-1][1], runs) if runs else float("inf")
+        if d_rim > EPS:
+            bad = "fillet %d (%s) ends %.4f cm off every rim run" % (
+                k, name, d_rim)
+            break
+    check(labels[5], not bad, bad)
+
+    # THE CUSP ITSELF. Two arcs per end, and they must land on the SAME point --
+    # the one the spine ends on. A pair that ends a millimetre apart is not a
+    # cusp, it is a tiny stub of rail, and the sharpest join on the mat is
+    # exactly where a seam would show. Checked separately from the ends check
+    # above because that one compares each arc to config; this one compares the
+    # two arcs to EACH OTHER, which is what the eye does.
+    bad = ""
+    for a_idx, b_idx, side in ((0, 1, "east"), (2, 3, "west")):
+        pa, pb = fills[a_idx][0], fills[b_idx][0]
+        d = dist(pa[0], pa[1], pb[0], pb[1])
+        cusp = (math.copysign(sp, pa[0]), 0.0)
+        d_c = dist(pa[0], pa[1], cusp[0], cusp[1])
+        if d > EPS or d_c > EPS:
+            bad = ("the %s arcs start %r and %r: %.4f cm apart, and %.4f cm "
+                   "from the cusp (%.1f, 0)" % (side, pa, pb, d, d_c, cusp[0]))
+            break
+    check(labels[6], not bad, bad)
+
+
+# --------------------------------------------------------------------------
+# THE DELETED RAIL BAND -- docs/mat_topology_v2.md
+# --------------------------------------------------------------------------
+
+def _road_table(mat, runs):
+    """[(name, polyline)] for every centreline the trace publishes."""
+    out = []
+    for i, run in enumerate(runs):
+        out.append(("outer[%d]" % i, run))
+    for key in ("cross_h", "cross_v"):
+        poly = mat.get(key)
+        if isinstance(poly, list) and len(poly) >= 2:
+            out.append((key, poly))
+    for i, arc in enumerate(mat.get("fillets") or []):
+        if isinstance(arc, list) and len(arc) >= 2:
+            out.append(("fillets[%d]" % i, arc))
+    return out
+
+
+def test_deleted_rail_band(mat, sd, runs, legacy, why_legacy):
+    """NOTHING IS DRAWN between (+/-OUTER_W/2, -CORNER_R) and
+    (+/-OUTER_W/2, +CORNER_R). That segment of rail does not exist on the
+    printed mat: the two arcs curve away from it into the spine and meet at the
+    cusp, and what is left there is bare navy.
+
+    The bound needs no invented tape width. Below the tangent point the only
+    road at that end is the fillet arc, so every drawn point with |y| < CORNER_R
+    must satisfy
+
+        |x| <= SPOKE_EC_STRAIGHT + sqrt(CORNER_R^2 - (CORNER_R - |y|)^2)
+
+    which touches OUTER_W/2 at the tangent point and nowhere else. Chords of a
+    flattened arc lie inside their circle, so a polyline arc passes this exactly
+    as the true arc does, and anything on the far side of it is in the band.
+
+    SEGMENTS, not just vertices: the rim this replaced ran (45, 20.5) straight
+    to (45, -20.5) with no vertex anywhere in between, so a check that only
+    looked at published points would have seen nothing at all. Segments are
+    sampled at CORNER_R/20 = 0.5 cm, which is drawing resolution, not a physical
+    tolerance.
+    """
+    geo = sd["geometry"]
+    sp = geo["SPOKE_EC_STRAIGHT"]
+    r = geo["CORNER_R"]
+    hw = geo["OUTER_W"] / 2.0
+    label = "nothing is drawn in the deleted rail band at E or W"
+    if legacy:
+        skip(label, why_legacy + " -- see the rim-run check above, which is the "
+                                 "root of it")
+        return
+
+    step = r / 20.0
+    worst = 0.0
+    worst_at = ""
+    for name, poly in _road_table(mat, runs):
+        for i in range(len(poly) - 1):
+            ax, ay = poly[i][0], poly[i][1]
+            bx, by = poly[i + 1][0], poly[i + 1][1]
+            n = max(2, int(math.ceil(dist(ax, ay, bx, by) / step)) + 1)
+            for j in range(n):
+                u = j / float(n - 1)
+                px, py = ax + u * (bx - ax), ay + u * (by - ay)
+                e = band_excess(px, py, sp, r)
+                if e > worst + EPS:
+                    worst = e
+                    worst_at = "%s segment %d, (%.2f, %.2f)" % (
+                        name, i, px, py)
+    check(label, worst <= EPS,
+          "%s reaches %.3f cm past the fillet into the band between "
+          "(%.1f, %.1f) and (%.1f, %.1f), which is bare navy"
+          % (worst_at, worst, hw, -r, hw, r))
+
+
+def test_ew_nodes_are_off_road(mat, sd, runs, filleted, legacy, why_legacy):
+    """nodes.E and nodes.W are NOMINAL. They sit at (+/-OUTER_W/2, 0), in the
+    open navy the deleted rail used to occupy, and no road passes through
+    either. They stay in the trace because they are the schema's names for those
+    places -- but a player that draws them as junctions is drawing somewhere a
+    car arrives, stops and decides, and no car ever does.
+
+    The clearance is exact, not assumed: the nearest road to E is the NE arc,
+    at CORNER_R * (sqrt(2) - 1) = 4.14 cm.
+    """
+    label = "nodes E and W lie off every drawn road, in open navy"
+    if legacy or not filleted:
+        skip(label, why_legacy if legacy else
+             "the trace draws no fillets, so there is no cusp for E and W to "
+             "sit beyond")
+        return
+    r = sd["geometry"]["CORNER_R"]
+    want = r * (math.sqrt(2.0) - 1.0)
+    roads = [p for _n, p in _road_table(mat, runs)]
+    bad = ""
+    got = {}
+    for name in ("E", "W"):
+        n = mat["nodes"].get(name)
+        if not n:
+            bad = "mat.nodes has no " + name
+            break
+        d = runs_dist(n[0], n[1], roads)
+        got[name] = d
+        if abs(d - want) > EPS:
+            bad = ("%s at (%.2f, %.2f) is %.3f cm from the nearest drawn road; "
+                   "the cusp puts it CORNER_R*(sqrt2-1) = %.3f cm off the arc"
+                   % (name, n[0], n[1], d, want))
+            break
+    check(label, not bad,
+          bad or "E %.3f cm, W %.3f cm clear" % (got.get("E", -1),
+                                                 got.get("W", -1)))
 
 
 def test_signs(mat, sd):
@@ -673,6 +1316,75 @@ def test_physics(tr, P, sd):
     test_pivots(tr, P, sd, dt_s)
     test_parked(tr, P, sd, dt_s)
     test_displacement_matches_v(tr, P, dt_s)
+    test_bodies_never_overlap(tr, P, sd)
+
+
+def test_bodies_never_overlap(tr, P, sd):
+    """FOUR CARS WITH BODIES, not four points.
+
+    A robot is robot.LEN x robot.WID = 11 x 10 cm and the mat is 90 x 61; two of
+    them cannot be in the same place, and a sim that integrates centres will
+    happily drive one through another and call it a capture. The operator saw
+    that before this file did, which is the definition of a missing gate.
+
+    ORIENTED RECTANGLES, by the separating-axis theorem. A bounding circle has
+    radius sqrt(LEN^2 + WID^2)/2 = 7.4 cm and would report a collision between
+    two cars 12 cm apart at a four-way -- which is the one arrangement that
+    matters here, two cars at ninety degrees at a junction, and the one a circle
+    gets most wrong.
+
+    ASSUMED, and stated because it changes the answer: the rectangle is centred
+    on the reported (x,y). The trace does not say whether that point is the
+    sensor bar or the wheel axis, which are robot.BAR_AHEAD_OF_AXIS = 5.5 cm
+    apart along the nose. Centring on it is what sim/script_player.py draws, so
+    this measures the picture the operator is looking at.
+    """
+    frames = tr["frames"]
+    n_roles = int(P["N_ROLES"])
+    ln = sd["robot"]["LEN"]
+    wid = sd["robot"]["WID"]
+    roles = tr["roles"]
+
+    worst = 0.0
+    worst_at = ""
+    tightest = float("inf")
+    tight_at = ""
+    n_bad = 0
+    for fr in frames:
+        boxes = []
+        for r in range(n_roles):
+            ag = fr["agents"][r]
+            boxes.append(body_corners(ag["x"], ag["y"], ag["deg"], ln, wid))
+        for i in range(n_roles):
+            for j in range(i + 1, n_roles):
+                pen = rect_penetration(boxes[i], boxes[j])
+                if pen > EPS:
+                    n_bad += 1
+                    if pen > worst:
+                        worst = pen
+                        worst_at = "%s and %s at t=%d, (%.1f,%.1f) and " \
+                                   "(%.1f,%.1f)" % (
+                                       roles[i], roles[j], fr["t_ms"],
+                                       fr["agents"][i]["x"], fr["agents"][i]["y"],
+                                       fr["agents"][j]["x"], fr["agents"][j]["y"])
+                else:
+                    g = rect_gap(boxes[i], boxes[j])
+                    if g < tightest:
+                        tightest = g
+                        tight_at = "%s and %s at t=%d" % (
+                            roles[i], roles[j], fr["t_ms"])
+
+    check("no two robot BODIES ever overlap (%0.1f x %0.1f cm, oriented)"
+          % (ln, wid),
+          worst <= EPS,
+          "worst %.2f cm of interpenetration -- %s; %d agent-pair-frames "
+          "overlap out of %d" % (worst, worst_at, n_bad,
+                                 len(frames) * n_roles * (n_roles - 1) // 2))
+    if tightest < float("inf"):
+        print("      tightest clearance between two bodies that did NOT "
+              "overlap: %.2f cm (%s)" % (tightest, tight_at))
+        print("      (follow.ESTOP_CM is %.1f cm -- the ultrasonic hard stop "
+              "the real car obeys)" % sd["follow"]["ESTOP_CM"])
 
 
 def _step_spans(tr, P, role, kinds):
@@ -840,6 +1552,125 @@ def test_displacement_matches_v(tr, P, dt_s):
 # THE DEMO -- the things that make it a demo rather than four moving dots
 # --------------------------------------------------------------------------
 
+def cop_gap_key(st):
+    """(key, cm) for the configured back-to-back gap between the two cops'
+    nearest body EDGES at the hub start, or (None, None) if config does not
+    carry one yet.
+
+    The preferred names are tried first and then any start.*GAP* key, so this
+    finds the number whatever it ends up called rather than pinning the schema
+    to a spelling nobody has agreed on. Nothing here has a fallback value: a
+    remembered 3.0 would pass a config that says something else, which is the
+    whole failure this is meant to catch.
+    """
+    prefer = ("COP_GAP_CM", "COP_START_GAP_CM", "COP_BACK_TO_BACK_GAP_CM",
+              "COPS_BACK_TO_BACK_GAP_CM", "HUB_START_GAP_CM",
+              "BACK_TO_BACK_GAP_CM", "COP_EDGE_GAP_CM")
+    for k in prefer:
+        if k in st and is_num(st[k]):
+            return k, float(st[k])
+    for k in sorted(st):
+        if not k.startswith("_") and "GAP" in k.upper() and is_num(st[k]):
+            return k, float(st[k])
+    return None, None
+
+
+def test_cop_setup(tr, P, sd):
+    """THE SETUP IS THE FIRST THING THE AUDIENCE SEES, and the operator picked
+    it so it is repeatable by hand: both cops on the vertical road, back to
+    back, straddling the hub, a taped gap between their nearest body edges.
+
+    Every number is read from config here, never remembered. The marks have
+    already moved once -- they used to be on the N and S rails -- and a gate
+    carrying the old coordinates would have passed a trace still driving them.
+    """
+    fr0 = tr["frames"][0]
+    st = sd["start"]
+    cv = tr["mat"].get("cross_v") or []
+    cx, cy = sd["nodes"]["C"]
+    ln, wid = sd["robot"]["LEN"], sd["robot"]["WID"]
+    bar = sd["robot"]["BAR_AHEAD_OF_AXIS"]
+    slack = bar + EPS
+
+    c1 = fr0["agents"][int(P["ROLE_COP1"])]
+    c2 = fr0["agents"][int(P["ROLE_COP2"])]
+
+    if len(cv) >= 2:
+        d1 = poly_dist(c1["x"], c1["y"], cv)
+        d2 = poly_dist(c2["x"], c2["y"], cv)
+        check("both cops start ON the vertical road (mat.cross_v)",
+              max(d1, d2) <= slack,
+              "cop1 %.2f cm off it, cop2 %.2f (allowed %.2f, the bar/axis "
+              "offset)" % (d1, d2, slack))
+    else:
+        skip("both cops start ON the vertical road (mat.cross_v)",
+             "mat.cross_v is not a usable polyline in this trace")
+
+    check("the two cops start facing opposite ways",
+          abs(abs(ang_delta(c1["deg"], c2["deg"])) - 180.0) <= EPS,
+          "cop1 on %.1f deg, cop2 on %.1f -- %.1f apart" % (
+              c1["deg"], c2["deg"], abs(ang_delta(c1["deg"], c2["deg"]))))
+
+    check("the two cops start on opposite sides of the hub",
+          (c1["y"] - cy) * (c2["y"] - cy) < 0
+          or (c1["x"] - cx) * (c2["x"] - cx) < 0,
+          "cop1 at (%.2f,%.2f), cop2 at (%.2f,%.2f), hub at (%.2f,%.2f)" % (
+              c1["x"], c1["y"], c2["x"], c2["y"], cx, cy))
+
+    # THE GAP, measured on CONFIG's own marks rather than on the trace, and
+    # deliberately: the trace does not say whether it reports the sensor bar or
+    # the wheel axis, and for two cars facing OPPOSITE ways that ambiguity moves
+    # the gap by 2 * BAR_AHEAD_OF_AXIS = 11 cm, which is four times the gap
+    # itself. config states the marks as bar centres and says so, so the body
+    # centre is BAR_AHEAD_OF_AXIS back along each nose and the gap is exact.
+    # The trace is then pinned to those marks by the check above.
+    key, gap = cop_gap_key(st)
+    label = "the two cops' configured marks leave the taped gap, edge to edge"
+    if key is None:
+        skip(label,
+             "config scripted_demo.start carries no gap key. Expected "
+             "COP_GAP_CM (or any start.*GAP* number) alongside the hub marks; "
+             "start still holds the OLD rail marks COP1_BAR=%r / COP2_BAR=%r, "
+             "so the back-to-back setup has not landed in config yet"
+             % (st.get("COP1_BAR"), st.get("COP2_BAR")))
+        skip("the two cops start back to back, noses pointing apart",
+             "no start.*GAP* key, so config has not declared the hub setup yet")
+        return
+
+    # bar -> wheel axis -> body centre, both hops out of config. The second is
+    # only zero because robot.REAR_BEHIND_AXIS happens to equal LEN/2, and that
+    # number is ASSUMED, not taped -- so it is written out rather than dropped.
+    rear = sd["robot"].get("REAR_BEHIND_AXIS", ln / 2.0)
+    fwd = ln / 2.0 - rear
+    boxes = []
+    for bkey, hkey in (("COP1_BAR", "COP1_HEADING_DEG"),
+                       ("COP2_BAR", "COP2_HEADING_DEG")):
+        bx, by = st[bkey]
+        a = math.radians(st[hkey])
+        off = fwd - bar
+        boxes.append(body_corners(bx + off * math.cos(a),
+                                  by + off * math.sin(a), st[hkey], ln, wid))
+    got = rect_gap(boxes[0], boxes[1])
+    pen = rect_penetration(boxes[0], boxes[1])
+    check(label, pen <= EPS and abs(got - gap) <= EPS,
+          "marks put the bodies %.2f cm apart (%.2f cm of overlap); "
+          "start.%s says %.2f" % (got, pen, key, gap))
+
+    # BACK TO BACK: each nose points AWAY from the other car. Two cops nose to
+    # nose the configured distance apart would pass every check above and be the
+    # wrong setup entirely.
+    ax = math.radians(c1["deg"])
+    to2x, to2y = c2["x"] - c1["x"], c2["y"] - c1["y"]
+    away = math.cos(ax) * to2x + math.sin(ax) * to2y
+    bx_ = math.radians(c2["deg"])
+    to1x, to1y = c1["x"] - c2["x"], c1["y"] - c2["y"]
+    away2 = math.cos(bx_) * to1x + math.sin(bx_) * to1y
+    check("the two cops start back to back, noses pointing apart",
+          away < 0 and away2 < 0,
+          "cop1's nose projects %.2f cm toward cop2 and cop2's %.2f toward "
+          "cop1; both must be negative" % (away, away2))
+
+
 def test_start_marks(tr, P, sd):
     print("\nThe demo")
 
@@ -866,6 +1697,8 @@ def test_start_marks(tr, P, sd):
             break
     check("both cops start on their taped marks, facing as taped", not bad,
           bad)
+
+    test_cop_setup(tr, P, sd)
 
     # The robbers sit PARKED IN THE BANK. On the road at t=0 is a different
     # demo: the whole first 40 s is the cops working an empty city.
@@ -915,6 +1748,253 @@ def test_start_marks(tr, P, sd):
             break
     check("every agent stays on the mat (rim or bank, one robot length)",
           not bad, bad)
+
+
+# --------------------------------------------------------------------------
+# THE DRAWN ROAD AGAINST THE DRIVEN ROUTE
+#
+# The check this file exists for. Everything above confronts the trace with the
+# table or with config; this confronts the trace with ITSELF -- the road it
+# publishes for the player to draw against the positions it publishes for the
+# player to draw on it. Before the fillets existed the cop drove a curve at E
+# while the mat drew a straight tee, the player drew both, and nothing noticed.
+# --------------------------------------------------------------------------
+
+def _pivot_or_reacquiring(tr, P, role, reacq_ms):
+    """Frame indices where this role is pivoting, or has pivoted recently
+    enough that its reference point is not back over the line yet.
+
+    A pivot turns the robot about its wheel axis and swings the sensor bar
+    through BAR_AHEAD_OF_AXIS; whichever of the two the trace reports, one of
+    them leaves the centreline and the car then drives it back on over a run of
+    that order. At the slowest scripted speed that takes
+    BAR_AHEAD_OF_AXIS / V_SLOW, which is where reacq_ms comes from.
+    """
+    out = set()
+    last_end = None
+    for i, fr in enumerate(tr["frames"]):
+        t = fr["t_ms"]
+        s = P["step_at"](role, t)
+        if s != -1 and P["step_kind"](role, s) == P["KIND_PIVOT"]:
+            out.add(i)
+            last_end = t
+        elif last_end is not None and t - last_end <= reacq_ms:
+            out.add(i)
+    return out
+
+
+def test_road_matches_route(tr, P, sd, filleted, runs, legacy):
+    print("\nThe drawn road against the driven route")
+
+    mat = tr["mat"]
+    geo = sd["geometry"]
+    r = geo["CORNER_R"]
+    sp = geo["SPOKE_EC_STRAIGHT"]
+    bar = sd["robot"]["BAR_AHEAD_OF_AXIS"]
+    wid = sd["robot"]["WID"]
+    arc_pts = sd["trace"]["ARC_POINTS"]
+    frames = tr["frames"]
+    n_roles = int(P["N_ROLES"])
+
+    # ---- the tolerance, DERIVED, and every term ASSUMED ------------------
+    # (1) The drawn arcs are polylines. trace.ARC_POINTS chords span a quarter
+    #     circle, so the true arc bulges off the drawing by one sagitta.
+    flat = r * (1.0 - math.cos(math.radians(90.0 / arc_pts / 2.0)))
+    # (2) The trace does not say whether x,y is the sensor bar or the wheel
+    #     axis. On a straight both sit on the line and it does not matter. On
+    #     the tightest curve on the mat -- radius CORNER_R, which is what both
+    #     the rim corners and the fillets are -- the two are this far apart.
+    ref_curve = r - math.sqrt(max(r * r - bar * bar, 0.0))
+    # (3) At a junction the robot is not aligned with any road at all, and the
+    #     two candidate reference points separate by the whole bar offset.
+    tight = flat + ref_curve
+    loose = flat + bar
+    # What the tight bound has to beat to be worth having: a robot driving the
+    # fillet is this far off a mat drawn as a straight tee, at the 45 degree
+    # point, and vice versa. If the tolerance ever grows past it, this check
+    # stops being able to see the bug it was written for.
+    tee = r * (1.0 - math.cos(math.radians(45.0)))
+
+    print("      tolerance is ASSUMED and derived, not chosen:")
+    print("        %.4f cm  flattening -- sagitta of one of %d chords across a "
+          "CORNER_R quarter arc" % (flat, arc_pts))
+    print("        %.4f cm  bar/axis apart on a CORNER_R curve (r - "
+          "sqrt(r^2 - BAR_AHEAD_OF_AXIS^2))" % ref_curve)
+    print("        %.4f cm  bar/axis apart at a junction (BAR_AHEAD_OF_AXIS)"
+          % bar)
+    print("      => %.3f cm anywhere, %.3f cm at E and W where nothing pivots."
+          % (loose, tight))
+    print("      Half a robot is %.2f cm (WID/2), so an agent that trips the "
+          "loose" % (wid / 2.0))
+    print("      bound has its whole body clear of the drawn line, not just "
+          "its reference point.")
+
+    check("the E/W tolerance can tell a fillet from a straight tee",
+          tight < tee - EPS,
+          "tolerance %.3f cm but the arc is only %.3f cm off the tee at its "
+          "furthest" % (tight, tee))
+
+    # ---- the drawn network, as the trace itself publishes it -------------
+    # mat.outer is a LIST of open rim runs now, so it contributes one polyline
+    # per lobe. A legacy trace contributes its single closed lap instead, and
+    # the band check below stands down rather than measuring against a rim the
+    # trace never claimed to have.
+    roads = list(runs)
+    for key in ("cross_h", "cross_v"):
+        poly = mat.get(key)
+        if isinstance(poly, list) and len(poly) >= 2:
+            roads.append(poly)
+    if filleted:
+        for f in mat["fillets"]:
+            if isinstance(f, list) and len(f) >= 2:
+                roads.append(f)
+
+    def road_dist(px, py):
+        return min(poly_dist(px, py, poly) for poly in roads)
+
+    # The robbers start OFF the road, parked inside the bank, and drive out of
+    # it down bank.EXIT_RUN before they ever touch a centreline. That driveway
+    # is not a drawn road and never was; it is a config-specified straight run
+    # at bank.ROBn_X, so it is allowed EXPLICITLY, for the robbers only, and
+    # only until each one first reaches the road. A cop inside the bank box is
+    # a cop driving through a building and gets no allowance at all.
+    bk = mat["bank"]
+    box = (bk["x"], bk["y"], bk["x"] + bk["w"], bk["y"] + bk["h"])
+    rail_y = -geo["OUTER_H"] / 2.0
+    drive = {}
+    for role_key, axis_key in (("ROLE_ROB1", "ROB1_AXIS"),
+                               ("ROLE_ROB2", "ROB2_AXIS")):
+        ax, ay = sd["start"][axis_key]
+        drive[int(P[role_key])] = (ax, ay)
+    on_road = {}
+    for role in drive:
+        on_road[role] = False
+
+    reacq_ms = 1000.0 * bar / sd["speeds"]["V_SLOW"]
+    excused = {}
+    for role in range(n_roles):
+        excused[role] = _pivot_or_reacquiring(tr, P, role, reacq_ms)
+
+    worst = 0.0
+    worst_at = ""
+    per_role = [0.0] * n_roles
+    ew_worst = 0.0
+    ew_at = ""
+    ew_seen = 0
+    ew_excused = 0
+
+    # THE DELETED RAIL BAND, from the agents' side. test_deleted_rail_band holds
+    # the DRAWING to the cusp; this holds the ROUTES to it, and it is the one
+    # that matters: a route that was not re-derived still runs the rim as a lap
+    # and drives 2 * CORNER_R of bare navy through E on every circuit.
+    #
+    # THE GENERIC CHECK ABOVE CANNOT SEE THIS, and that is not a detail. Its
+    # `loose` bound is 5.52 cm, because at a junction the sensor bar and the
+    # wheel axis are that far apart and the trace does not say which it reports.
+    # The deleted rail's own midpoint -- nodes.E, (45, 0) -- is only
+    # CORNER_R*(sqrt2 - 1) = 4.14 cm from the fillet arc. A car parked in the
+    # middle of the band therefore reads as ON THE ROAD to a 5.52 cm tolerance,
+    # and measurably does: the stale playback that prompted this drove (45.3,
+    # 0.1) and passed. Measured against the FILLET ENVELOPE instead, the same
+    # frame is 8.6 cm out.
+    #
+    # The bound is `tight`, not `loose`, and for the reason the fillets exist:
+    # NOTHING PIVOTS at E or W, so the junction term does not apply there. Pivot
+    # and line-reacquisition frames are excused anyway and counted out loud.
+    hw_band = geo["OUTER_W"] / 2.0
+    band_worst = 0.0
+    band_at = ""
+    band_n = 0
+    band_excused = 0
+
+    for i, fr in enumerate(frames):
+        for role in range(n_roles):
+            ag = fr["agents"][role]
+            x, y = ag["x"], ag["y"]
+            d = road_dist(x, y)
+            if role in drive and not on_road[role]:
+                # Latched on the TIGHT bound, so "within a junction's worth of
+                # a road" does not count as having reached one: the robber is
+                # still crossing the south gap at that distance and needs the
+                # driveway for a few more frames.
+                if d <= tight:
+                    on_road[role] = True
+                else:
+                    ax, ay = drive[role]
+                    d = min(d, rect_dist(x, y, box[0], box[1], box[2], box[3]),
+                            seg_dist(x, y, ax, ay, ax, rail_y))
+            if d > per_role[role]:
+                per_role[role] = d
+            if d > worst:
+                worst = d
+                worst_at = "role %d at t=%d, (%.2f,%.2f)" % (
+                    role, fr["t_ms"], x, y)
+            # Past the fillet envelope with |y| < CORNER_R is, by construction,
+            # inside the deleted band and nowhere else.
+            be = band_excess(x, y, sp, r)
+            if be > tight:
+                if i in excused[role]:
+                    band_excused += 1
+                elif be > band_worst:
+                    band_worst = be
+                    band_n += 1
+                    band_at = "role %d at t=%d, (%.2f,%.2f) -- %.2f cm past " \
+                              "the fillet, and the nearest road that still " \
+                              "exists is %.2f cm away" % (
+                                  role, fr["t_ms"], x, y, be, d)
+                else:
+                    band_n += 1
+
+            # The fillet boxes: the only roads inside them are the two arcs and
+            # the rail they land on.
+            if abs(x) >= sp - EPS and abs(y) <= r + EPS:
+                if i in excused[role]:
+                    ew_excused += 1
+                    continue
+                ew_seen += 1
+                if d > ew_worst:
+                    ew_worst = d
+                    ew_at = "role %d at t=%d, (%.2f,%.2f)" % (
+                        role, fr["t_ms"], x, y)
+
+    check("every agent stays on the drawn road (assumed %.3f cm)" % loose,
+          worst <= loose,
+          "worst %.3f cm -- %s" % (worst, worst_at))
+    print("      worst off-road distance per role: %s"
+          % ", ".join("%d:%.3f" % (r_, per_role[r_]) for r_ in range(n_roles)))
+
+    label = "no agent is ever in the DELETED rail band at E or W"
+    if legacy:
+        skip(label, "mat.outer is one closed lap, so this trace predates the "
+                    "cusp and its rim still runs through E and W")
+    else:
+        check(label, not band_n,
+              "%d agent-frame(s) on bare navy (tolerance %.3f cm, the E/W "
+              "bound). Worst: %s. The rail between (%.1f, %.1f) and "
+              "(%.1f, %.1f) was DELETED -- this route was not re-derived for "
+              "the cusp topology and drives straight through it"
+              % (band_n, tight, band_at, hw_band, -r, hw_band, r))
+        if band_excused:
+            print("      %d agent-frame(s) in the band excused as pivot or "
+                  "line reacquisition" % band_excused)
+
+    label = ("at E and W the driven route is the drawn fillet (assumed %.3f cm)"
+             % tight)
+    if not filleted:
+        skip(label, "the trace draws no fillets, so there is no drawn arc at "
+                    "E or W to hold the route to")
+    elif not ew_seen:
+        skip(label, "no agent enters either fillet box outside a pivot "
+                    "(%d agent-frames in the boxes, all excused)"
+                    % (ew_excused,))
+    else:
+        check(label, ew_worst <= tight,
+              "worst %.3f cm -- %s. A cop that drives the arc while the mat "
+              "draws the tee (or the reverse) is %.3f cm out at the 45 degree "
+              "point" % (ew_worst, ew_at, tee))
+        print("      %d agent-frames inside the fillet boxes, %d excused as "
+              "pivot or line reacquisition; worst %.3f cm"
+              % (ew_seen, ew_excused, ew_worst))
 
 
 def _hub_visits(tr, P, role, hub_r, cx, cy):
@@ -998,6 +2078,8 @@ def test_the_arrest(tr, P, sd, excerpt, excerpt_why):
     for r in robbers:
         for s, idx in _step_spans(tr, P, r, (P["KIND_DONE"],)):
             arrests.append((r, s, idx[0]))
+    label2 = ("the arresting cop stops SHORT of the robber -- bodies never "
+              "overlap")
     if not arrests:
         if excerpt:
             skip(label, excerpt_why + "; no robber reaches its DONE step")
@@ -1005,10 +2087,16 @@ def test_the_arrest(tr, P, sd, excerpt, excerpt_why):
             check(label, False,
                   "no DONE step appears in a full-length trace -- the "
                   "choreography ends with both robbers arrested")
+        skip(label2, "no arrest in this trace to measure the standoff at")
         return
+
+    ln, wid = sd["robot"]["LEN"], sd["robot"]["WID"]
+    estop = sd["follow"]["ESTOP_CM"]
 
     bad = ""
     detail = []
+    over = ""
+    gaps = []
     for r, s, i in arrests:
         fr = tr["frames"][i]
         ag = fr["agents"][r]
@@ -1020,7 +2108,26 @@ def test_the_arrest(tr, P, sd, excerpt, excerpt_why):
             bad = "role %d goes DONE at t=%d with the nearest cop %.1f cm " \
                   "away (CAPTURE_RADIUS_CM=%.1f)" % (
                       r, fr["t_ms"], min(ds), radius)
+        # A CAPTURE IS A COP STOPPING SHORT, not a cop occupying the robber.
+        # On the mat the ultrasonic hard-stops the car at follow.ESTOP_CM; a
+        # capture that only works by driving through the robber is a capture
+        # the hardware cannot perform.
+        box_r = body_corners(ag["x"], ag["y"], ag["deg"], ln, wid)
+        for c in cops:
+            cg = fr["agents"][c]
+            box_c = body_corners(cg["x"], cg["y"], cg["deg"], ln, wid)
+            pen = rect_penetration(box_r, box_c)
+            if pen > EPS and not over:
+                over = "role %d and role %d overlap by %.2f cm at the arrest " \
+                       "(t=%d)" % (r, c, pen, fr["t_ms"])
+            gaps.append(rect_gap(box_r, box_c))
     check(label, not bad, bad or "; ".join(detail))
+    check(label2, not over,
+          over + "  (follow.ESTOP_CM is %.1f cm; the real car cannot get "
+                 "closer than its own ultrasonic lets it)" % estop)
+    if gaps:
+        print("      closest body-to-body gap at an arrest: %.2f cm "
+              "(follow.ESTOP_CM %.1f)" % (min(gaps), estop))
 
 
 def note_drift_budget(sd):
@@ -1073,11 +2180,12 @@ def main():
         len(tr["frames"]), want_n, tr["frames"][-1]["t_ms"], P["TOTAL_MS"])
 
     test_clock(tr, P, excerpt, excerpt_why)
-    test_mat(tr, sd)
+    filleted, runs, legacy = test_mat(tr, sd)
     test_steps(tr, P, excerpt, excerpt_why)
     test_frames_follow_the_table(tr, P)
     test_physics(tr, P, sd)
     test_start_marks(tr, P, sd)
+    test_road_matches_route(tr, P, sd, filleted, runs, legacy)
     test_the_meet(tr, P, sd, excerpt, excerpt_why)
     test_the_arrest(tr, P, sd, excerpt, excerpt_why)
     note_drift_budget(sd)
