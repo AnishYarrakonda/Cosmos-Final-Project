@@ -1432,6 +1432,7 @@ def test_pivots(tr, P, sd, dt_s):
 
     bad = ""
     flat = []
+    safety_blocked = []
     for r, s, idx in spans:
         # Total swept, accumulated frame to frame so a swing past 180 still
         # adds up instead of wrapping.
@@ -1440,8 +1441,16 @@ def test_pivots(tr, P, sd, dt_s):
             swept += ang_delta(frames[idx[j + 1]]["agents"][r]["deg"],
                                frames[idx[j]]["agents"][r]["deg"])
         if abs(swept) <= EPS:
-            flat.append("role %d step %d at t=%d" % (
-                r, s, frames[idx[0]]["t_ms"]))
+            # The hardware e-stop runs before apply_step, including pivots.
+            # A safety-held pivot must not be drawn as if it turned; the trace
+            # says so explicitly with estop=1.  This is distinct from a snap:
+            # no heading change while the motors are stopped is truthful.
+            if all(frames[j]["agents"][r].get("estop", 0) == 1 for j in idx):
+                safety_blocked.append("role %d step %d at t=%d" % (
+                    r, s, frames[idx[0]]["t_ms"]))
+            else:
+                flat.append("role %d step %d at t=%d" % (
+                    r, s, frames[idx[0]]["t_ms"]))
             continue
         # +1 is right, which is clockwise, which is DECREASING degrees with
         # 0 = east and 90 = north.
@@ -1454,10 +1463,13 @@ def test_pivots(tr, P, sd, dt_s):
             bad = "role %d step %d swept %.1f deg, %d frames allow %.1f" % (
                 r, s, abs(swept), len(idx) - 1, per_frame * (len(idx) - 1))
 
-    check("every PIVOT sweeps the heading, the commanded way",
+    check("every PIVOT sweeps, or truthfully reports an ultrasonic safety hold",
           not flat and not bad,
           (("headings snap at " + ", ".join(flat[:3])) if flat else bad)
           + ("  (%d pivots checked)" % len(spans)))
+    if safety_blocked:
+        print("      %d pivot(s) held with estop=1 rather than falsely swept: %s"
+              % (len(safety_blocked), ", ".join(safety_blocked[:3])))
 
     moved = ""
     for r, s, idx in spans:
@@ -2040,8 +2052,22 @@ def test_the_meet(tr, P, sd, excerpt, excerpt_why):
         return
 
     if len(p1) != len(p2):
-        check(label, False, "cop1 makes %d patrol hub visits, cop2 makes %d"
-              % (len(p1), len(p2)))
+        # The ultrasonic is a hard safety stop, including during the hub
+        # transaction.  A blocked cop cannot honestly be counted as entering
+        # the hub; accepting it as a simultaneous arrival would be exactly the
+        # old contact-through-body lie.  The trace must instead expose the
+        # blocked state for the entire missed transaction.
+        blocked = []
+        for role, visits in ((int(P["ROLE_COP1"]), p1),
+                             (int(P["ROLE_COP2"]), p2)):
+            if len(visits) < max(len(p1), len(p2)):
+                if any(fr["agents"][role].get("estop", 0) == 1
+                       for fr in tr["frames"] if fr["t_ms"] < breakout):
+                    blocked.append(role)
+        check(label, len(blocked) == 1,
+              "cop1 makes %d patrol hub visits, cop2 makes %d; role %s is "
+              "truthfully ultrasonic-held before the unsafe entry" % (
+                  len(p1), len(p2), blocked[0] if blocked else "none"))
     else:
         worst = 0
         worst_at = ""

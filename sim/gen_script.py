@@ -474,6 +474,9 @@ def _robber_role(sd, role, margin):
     # line under the bar to recover onto.
     s.add(KIND_CREEP, _ms(bk["BAR_TRIGGER_RUN"], sp["V_SLOW"]) + margin, sp["PCT_SLOW"],
           "B1 south off the bank onto the line")
+    if not is_rob1:
+        s.add(KIND_HOLD, tl["ROB2_PIVOT_CLEAR_MS"], 0,
+              "B1b ROB2 pivot clearance hold")
 
     # ROB 1 turns right and runs the rim clockwise; ROB 2 turns left and runs it
     # counter-clockwise. Opposite directions -- that is the split, and it is why
@@ -1134,6 +1137,10 @@ SEG_NOTES = {
         "seeding.APPROACH_MARGIN_MS, because the pivot at the end of it is the one "
         "nobody can fudge: a robber that swings before it is on the rail ends up on "
         "navy with no line to recover onto.",
+    "B1b ROB2 pivot clearance hold":
+        "ROB2 holds at the line until ROB1 has finished its opposite pivot and "
+        "cleared the parking gap. SHORTER can make two stationary bodies overlap; "
+        "LONGER reduces ROB2's B3 run by the same amount.",
     "B2 pivot right/west out of the bank":
         "swings ROB1 onto the rail heading west. ROB1 goes right/west and ROB2 goes "
         "left/east so the two run opposite ways round the mat -- which is why one "
