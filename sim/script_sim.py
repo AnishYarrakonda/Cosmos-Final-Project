@@ -1130,21 +1130,23 @@ class Player(object):
         self.v_fast = sp["V_FAST"]
         rb = sd["robot"]
         self.bar = rb["BAR_AHEAD_OF_AXIS"]
-        #: The body. The axis sits at the middle of robot.LEN -- which is the
-        #: same statement as BAR_AHEAD_OF_AXIS == LEN/2, since the sensor bar is
-        #: on the front edge -- and the bracket hangs BRACKET_OVERHANG past the
-        #: nose. Asserted rather than assumed, because if the two ever disagree
-        #: the body is drawn somewhere other than where the driving thinks it is.
-        self.nose = rb["LEN"] / 2.0 + rb["BRACKET_OVERHANG"]
-        self.tail = rb["LEN"] / 2.0
+        #: THE BODY, entirely from config. The sensor bar sits on the front edge
+        #: and the bracket hangs BRACKET_OVERHANG past it, so the nose is
+        #: BAR_AHEAD_OF_AXIS + BRACKET_OVERHANG in front of the wheel axis and
+        #: the rear edge is REAR_BEHIND_AXIS behind it. Nothing here halves LEN:
+        #: config now says where the axis sits and this reads it.
+        self.nose = rb["BAR_AHEAD_OF_AXIS"] + rb["BRACKET_OVERHANG"]
+        self.tail = rb["REAR_BEHIND_AXIS"]
         self.half_w = rb["WID"] / 2.0
-        if abs(rb["LEN"] / 2.0 - self.bar) > 1e-9:
+        # Asserted rather than assumed: if the three ever disagree the body is
+        # drawn somewhere other than where the driving thinks it is, and the
+        # cops' back-to-back start is measured off REAR_BEHIND_AXIS.
+        if abs(rb["BAR_AHEAD_OF_AXIS"] + rb["REAR_BEHIND_AXIS"] - rb["LEN"]) > 1e-9:
             raise ValueError(
-                "robot.LEN/2 (%.3f) is not robot.BAR_AHEAD_OF_AXIS (%.3f). The "
-                "footprint here puts the wheel axis at the middle of the body "
-                "and the sensor bar on its front edge; if that is no longer "
-                "true the config has to say where the axis sits and this has to "
-                "read it." % (rb["LEN"] / 2.0, self.bar))
+                "robot.BAR_AHEAD_OF_AXIS %.3f + REAR_BEHIND_AXIS %.3f is not "
+                "LEN %.3f. The body cannot be built from the axis if the two "
+                "halves do not add up to it."
+                % (rb["BAR_AHEAD_OF_AXIS"], rb["REAR_BEHIND_AXIS"], rb["LEN"]))
         if abs(rb["LEN"] + rb["BRACKET_OVERHANG"] - rb["LEN_WITH_BRACKET"]) > 1e-9:
             raise ValueError("robot.LEN + BRACKET_OVERHANG != LEN_WITH_BRACKET")
 
@@ -1224,10 +1226,12 @@ class Player(object):
         """
         st = self.sd["start"]
         if role in (0, 1):
-            off = COP_BACK_TO_BACK_GAP_CM / 2.0 + self.sd["robot"]["LEN"] / 2.0
-            if role == 0:
-                return 0.0, +off, 90.0          # nose NORTH
-            return 0.0, -off, 270.0             # nose SOUTH
+            key = "COP1" if role == 0 else "COP2"
+            bar = st[key + "_BAR"]
+            deg = float(st[key + "_HEADING_DEG"])
+            ux, uy = self._u(deg)
+            return (float(bar[0]) - self.bar * ux,
+                    float(bar[1]) - self.bar * uy, deg)
         axis = st["ROB1_AXIS"] if role == 2 else st["ROB2_AXIS"]
         return float(axis[0]), float(axis[1]), float(st["ROBBER_HEADING_DEG"])
 
@@ -1527,10 +1531,10 @@ def mat_block(mat, sd, ply):
     cross_v = [[0.0, _r(nodes["S"][1])], [0.0, _r(nodes["N"][1])]]
 
     # The four fillets, in the order the schema fixes: NE, SE, NW, SW. Each is
-    # drawn RAIL -> CUSP so that it ENDS on (+-SPOKE_EC_STRAIGHT, 0), and each
+    # drawn CUSP -> RAIL so that it STARTS on (+-SPOKE_EC_STRAIGHT, 0), and each
     # is the SAME Arc object the routes line-follow, so the drawn road cannot
     # drift from the driven one.
-    fillets = [flatten(mat.fillet(ns, ew, True), n, True)
+    fillets = [flatten(mat.fillet(ns, ew, False), n, True)
                for ns, ew in ((+1, +1), (-1, +1), (+1, -1), (-1, -1))]
 
     facing = {"east": 0.0, "north": 90.0, "west": 180.0, "south": 270.0}
@@ -1838,14 +1842,11 @@ APPROXIMATIONS = [
     "run if a config edit breaks SPOKE_EC_STRAIGHT + CORNER_R == OUTER_W/2 or "
     "pi/2 * CORNER_R == FILLET_ARC.",
 
-    "THE COPS' START IS DERIVED FROM ONE NUMBER THAT IS NOT IN THE CONFIG YET. "
-    "COP_BACK_TO_BACK_GAP_CM = 3.0 at the top of this file is the gap between "
-    "the two cops' nearest body edges; their axes then sit gap/2 + robot.LEN/2 "
-    "either side of the origin, noses north and south. IT BELONGS IN "
-    "config/mat_config.json -> scripted_demo.start as COP_BACK_TO_BACK_GAP_CM, "
-    "and scripted_demo.start.COP1_BAR / COP1_HEADING_DEG / COP2_BAR / "
-    "COP2_HEADING_DEG are now STALE -- they still place the cops on the rim "
-    "facing along it. Nothing here edits that file.",
+    "THE COPS' HUB START is configured in scripted_demo.start: COP_START_GAP_CM "
+    "is the 3 cm clear gap between their rear body edges, and COP1_BAR/COP2_BAR "
+    "are the corresponding sensor-bar marks. The playback derives each wheel "
+    "axis from its configured bar mark and heading, so those operator marks are "
+    "the source of truth rather than a remembered placement.",
 
     "THE ROBOTS HAVE BODIES AND THE ULTRASONIC E-STOP IS MODELLED, but the beam "
     "is not. The sensor is treated as a corridor one robot wide straight ahead "
@@ -2028,11 +2029,10 @@ def main():
           % (sd["robot"]["LEN"], sd["robot"]["WID"],
              sd["robot"]["BRACKET_OVERHANG"], sd["follow"]["ESTOP_CM"],
              sd["follow"]["ESTOP_CLEAR_CM"], sd["follow"]["ESTOP_POLL_MS"]))
+    c1, c2 = ply.agents[0], ply.agents[1]
     print("  start         cops back to back at the hub, %.1f cm between body "
-          "edges: axes (0, %+.1f) nose N and (0, %+.1f) nose S"
-          % (COP_BACK_TO_BACK_GAP_CM,
-             COP_BACK_TO_BACK_GAP_CM / 2.0 + sd["robot"]["LEN"] / 2.0,
-             -(COP_BACK_TO_BACK_GAP_CM / 2.0 + sd["robot"]["LEN"] / 2.0)))
+          "edges: axes (%+.1f, %+.1f) nose N and (%+.1f, %+.1f) nose S"
+          % (sd["start"]["COP_START_GAP_CM"], c1.x, c1.y, c2.x, c2.y))
     print("  steps         %d total" % len(trace["steps"]))
     for role in range(4):
         n = table["step_count"](role)

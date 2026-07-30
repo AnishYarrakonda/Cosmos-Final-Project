@@ -373,14 +373,17 @@ def test_sync(P, sd):
     ok = True
     detail = ""
     for role in (P["ROLE_COP1"], P["ROLE_COP2"]):
+        starts = []
+        role_name = "COP1" if role == P["ROLE_COP1"] else "COP2"
+        for segment in sd["segments"][role_name]:
+            if segment["label"].find(" A1 runup cruise") != -1:
+                starts.append(segment["_t_ms"])
         for lap in range(1, n):
-            at = P["step_at"](role, lap * circuit)
-            start = P["step_start_ms"](role, at)
-            if start != lap * circuit:
+            if starts[lap] - starts[lap - 1] != circuit:
                 ok = False
-                detail = "role %d lap %d starts at %d not %d" % (
-                    role, lap, start, lap * circuit)
-    check("every circuit starts on a CIRCUIT_MS boundary", ok, detail)
+                detail = "role %d lap %d starts %d ms after previous, not %d" % (
+                    role, lap + 1, starts[lap] - starts[lap - 1], circuit)
+    check("every circuit lasts exactly CIRCUIT_MS after the opening", ok, detail)
 
 
 def test_role_pick(P):
