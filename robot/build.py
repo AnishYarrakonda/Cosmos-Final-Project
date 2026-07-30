@@ -32,6 +32,11 @@ PROGRAMS = {
                "proto.py", "hal.py", "drive.py", "robber_main.py"],
     "base": ["rules.py", "proto.py", "hal.py", "base_main.py"],
     "patrol": ["patrol_main.py"],
+    # The hardcoded backup demo. Deliberately carries NO rules.py: it has no
+    # topology, no policy and nothing to decide, so the constants hal.py names
+    # come from script.py's generated block instead (sim/gen_script.py emits
+    # them from the same config keys sim/gen_rules.py reads).
+    "scripted": ["script.py", "proto.py", "hal.py", "script_main.py"],
 }
 
 RADIO_HANDLER = '''

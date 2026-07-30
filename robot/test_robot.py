@@ -216,14 +216,18 @@ def check_program(name):
 
 def main():
     print("Built micro:bit programs -- static gate\n")
-    for name in ("cop", "robber", "base", "patrol"):
+    for name in ("cop", "robber", "base", "patrol", "scripted"):
         check_program(name)
+        # patrol is a single self-contained file with no radio at all.
         if name != "patrol":
             path = os.path.join(HERE, "build", name + ".py")
             with open(path) as fh:
                 built = fh.read()
             registration = built.find("radio.on_received_number(on_received_number)")
-            role_marker = built.find("# ---- " + name + "_main.py")
+            # The role file is <name>_main.py for every program except the
+            # scripted demo, whose four roles all live in script_main.py.
+            main_file = "script_main.py" if name == "scripted" else name + "_main.py"
+            role_marker = built.find("# ---- " + main_file)
             check("%s: radio handler registered before role main" % name,
                   registration >= 0 and registration < role_marker)
         print()
