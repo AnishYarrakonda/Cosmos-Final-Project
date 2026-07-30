@@ -1,7 +1,5 @@
 # ============================================================================
-# patrol.py -- GENERATED. Do not edit; edit the sources and re-run robot/build.py.
-#
-# Built from: patrol_main.py
+# patrol.py -- MAKECODE-READY STANDALONE PATROL PROGRAM.
 #
 # Paste this entire file into the MakeCode Python view. Add both extensions BY
 # URL first (searching for "Maqueen Plus V3" finds nothing -- DFRobot folded V3
@@ -120,11 +118,12 @@ INTERSECTION_CONFIRM_FRAMES = 3
 MIN_JUNCTION_GAP_CM = 15
 MIN_JUNCTION_REARM_MS = 1500
 
-# The front sensor bar reaches a crossing before the wheel axle. Move the axle
+# The line-sensor row reaches a crossing before the wheel axle. Move the axle
 # into the intersection before pivoting, then rotate through blue and stop only
 # after the middle sensor reacquires the selected white branch.
 INTERSECTION_ENTRY_SPEED = 65
-INTERSECTION_CENTER_MS = 450
+LINE_SENSOR_TO_AXLE_CM = 5.5
+INTERSECTION_CENTER_MAX_MS = 2200
 TURN_SPEED = 42
 MIN_TURN_MS = 180
 MAX_TURN_MS = 3000
@@ -165,8 +164,10 @@ DE_TAIL = [
     0, 4, 4, 2, 1, 4, 4, 3,
 ]
 DE_LEN_CM = [
-    73.22, 73.22, 73.22, 73.22, 73.22, 73.22, 73.22, 73.22,
-    47.12, 47.12, 47.12, 47.12, 30.48, 30.48, 30.48, 30.48,
+    78.4159, 78.4159, 78.4159, 78.4159,
+    78.4159, 78.4159, 78.4159, 78.4159,
+    35.0, 35.0, 35.0, 35.0,
+    30.5, 30.5, 30.5, 30.5,
 ]
 SIDE_PATROL_TURN = [
     1, 1, 1, 1, 1, 1, 1, 1,
@@ -484,6 +485,31 @@ def update_odometry(now: number):
         last_measured_speed_cm_s * elapsed_ms / 1000)
 
 
+def drive_axle_forward_cm(
+        target_cm: number, speed: number, max_time_ms: number):
+    travelled_cm = 0
+    started = input.running_time()
+    last_ms = started
+    hal_motors(speed, speed)
+    while (travelled_cm < target_cm
+            and input.running_time() - started < max_time_ms):
+        now = input.running_time()
+        elapsed_ms = now - last_ms
+        if elapsed_ms >= 50:
+            if elapsed_ms > 300:
+                elapsed_ms = 300
+            wheel_speeds = hal_read_wheel_speeds()
+            average_speed = (
+                abs(wheel_speeds[0]) + abs(wheel_speeds[1])) / 2
+            if average_speed <= 60:
+                travelled_cm = (
+                    travelled_cm + average_speed * elapsed_ms / 1000)
+            last_ms = now
+        basic.pause(10)
+    hal_stop()
+    return travelled_cm
+
+
 def update_speed_controller(target_cm_s: number):
     global speed_pwm, new_speed_sample
 
@@ -521,9 +547,10 @@ def hal_perform_intersection_turn(turn: number):
 
     # The sensor bar is ahead of the wheels. Creep until the axle, rather than
     # just the sensors, reaches the centre of the crossing.
-    hal_motors(INTERSECTION_ENTRY_SPEED, INTERSECTION_ENTRY_SPEED)
-    basic.pause(INTERSECTION_CENTER_MS)
-    hal_stop()
+    drive_axle_forward_cm(
+        LINE_SENSOR_TO_AXLE_CM,
+        INTERSECTION_ENTRY_SPEED,
+        INTERSECTION_CENTER_MAX_MS)
     basic.pause(TURN_SETTLE_MS)
 
     # Straight is a real random choice at a T-junction and needs no pivot.

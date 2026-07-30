@@ -1,0 +1,93 @@
+{
+  "_about": [
+    "Laptop-only RL environment configuration.",
+    "The physical measurements are copied from build/test.py as of 2026-07-30.",
+    "This laptop-only file does not change anything in build/."
+  ],
+  "map": {
+    "long_straight_cm": 35.0,
+    "quarter_arc_length_cm": 15.707963267948966,
+    "measured_corner_radius_cm": 10.0,
+    "short_straight_cm": 12.0,
+    "horizontal_spoke_cm": 30.5,
+    "track_line_width_cm": 1.6,
+    "building_outer_length_cm": 27.0,
+    "building_outer_width_cm": 12.0,
+    "building_inner_length_cm": 21.5,
+    "building_inner_width_cm": 6.5,
+    "building_to_south_track_gap_cm": 10.5,
+    "building_to_east_track_gap_cm": 8.5,
+    "building_to_west_track_gap_cm": 8.4,
+    "bank_first_axle_from_north_edge_cm": 3.5,
+    "bank_second_axle_from_north_edge_cm": 16.0,
+    "bank_heading_deg": 270.0,
+    "bank_edge": 1,
+    "bank_fraction": 0.72380658
+  },
+  "robot": {
+    "wheel_diameter_cm": 4.35,
+    "wheel_track_cm": 9.0,
+    "wheel_outside_width_cm": 10.0,
+    "chassis_length_cm": 11.0,
+    "huskylens_overhang_cm": 0.5,
+    "robot_length_cm": 11.5,
+    "robot_width_cm": 10.0,
+    "line_sensor_to_axle_cm": 5.5,
+    "axle_to_front_cm": 9.5,
+    "axle_to_rear_cm": 2.0,
+    "start_offset_from_center_cm": 3.0,
+    "collision_margin_cm": 6.0
+  },
+  "motion": {
+    "decision_hz": 5.0,
+    "physics_dt_s": 0.01,
+    "acceleration_cm_s2": 63.5,
+    "speeds_cm_s": [0.0, 9.5238095238, 20.2429149798, 32.2580645161],
+    "pivot_rate_deg_s": 100.0,
+    "junction_settle_s": 0.1,
+    "junction_clear_s": 0.22,
+    "bank_exit_s": 6.1,
+    "odometry_poll_s": 0.1,
+    "odometry_max_step_s": 0.3,
+    "odometry_max_speed_cm_s": 60.0
+  },
+  "patrol": {
+    "duration_s": 50.0,
+    "duration_jitter_s": 8.0,
+    "outer_junctions_before_center": 4,
+    "gap_target_cm": 35.0,
+    "gap_tolerance_cm": 5.0,
+    "gap_stop_cm": 25.0,
+    "gap_active_max_cm": 80.0,
+    "stop_line_cm": 20.32,
+    "stop_hold_s": 2.0,
+    "center_clear_cm": 22.0,
+    "max_yield_s": 8.0
+  },
+  "pursuit": {
+    "cop_head_start_s": 5.0,
+    "breakout_clear_cm": 76.2,
+    "breakout_clear_steps": 3,
+    "breakout_patience_s": 20.0,
+    "capture_radius_cm": 30.48,
+    "capture_hold_s": 0.5,
+    "blocked_uturn_s": 2.0,
+    "episode_max_s": 180.0
+  },
+  "randomization": {
+    "placement_jitter_cm": 3.0,
+    "speed_scale_low": 0.94,
+    "speed_scale_high": 1.06,
+    "odometry_noise_std_cm": 0.08,
+    "radio_dropout_probability": 0.0
+  },
+  "reward": {
+    "distance_progress": 0.04,
+    "capture": 100.0,
+    "survival_per_second": 0.08,
+    "collision": 1.0,
+    "illegal_action": 0.5,
+    "step_cost": 0.01,
+    "robber_spread": 0.01
+  }
+}
