@@ -37,6 +37,10 @@ start so its odometry and physical position agree again.
 | `patrol.py` | Standalone cop patrol/line-following program |
 | `test.py` | Latest two-cop M1-M5 and radio/odometry test |
 | `test_home.py` | Button remote: A toggles UP; B toggles DN |
+| `hard/robot.py` | Two-cop line, sign, gap, and traffic-rule controller |
+| `hard/laptop.py` | Two-cop deterministic M1-M5 demo sender |
+| `hard4/robot.py` | Shared four-robot patrol and pursuit vehicle program |
+| `hard4/laptop.py` | Full four-robot hard-coded choreography controller |
 
 `test_home.py` does not require the Maqueen or HuskyLens extensions. Its left
 LED dot means UP is paused; its right LED dot means DN is paused. Commands are
