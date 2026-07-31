@@ -1,0 +1,20 @@
+#!/bin/bash
+# Double-click this file (or run it) to open the Pursuit City demo in your browser.
+cd "$(dirname "$0")/pursuit_city_demo" || exit 1
+
+PORT=8934
+URL="http://localhost:$PORT/index.html"
+
+echo "Starting Pursuit City demo..."
+python3 -m http.server "$PORT" >/dev/null 2>&1 &
+SERVER_PID=$!
+
+# give the server a moment to come up, then open the browser
+sleep 1
+open "$URL"
+
+echo "Demo running at $URL"
+echo "Close this window (or press Ctrl+C) to stop the demo."
+
+trap "kill $SERVER_PID 2>/dev/null" EXIT
+wait $SERVER_PID
