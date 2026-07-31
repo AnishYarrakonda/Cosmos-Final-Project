@@ -74,8 +74,9 @@ SIGN_CONFIRM_FRAMES = 2
 SIGN_CLEAR_FRAMES = 4
 STOP_TRIGGER_WIDTH_PX = 25
 SPEED_TRIGGER_WIDTH_PX = 20
-STOP_APPROACH_MS = 500
-STOP_HOLD_MS = 2000
+STOP_APPROACH_MS = 1000
+# Every confirmed red-sign encounter during patrol stops for exactly 3 seconds.
+STOP_HOLD_MS = 3000
 SPEED_LIMIT_MS = 5000
 BRAKE_WIDTH_PX = 35
 
@@ -84,9 +85,11 @@ BANK_SEARCH_SPEED = 60
 BANK_SEARCH_MAX_MS = 6000
 BANK_DARK_CONFIRM_FRAMES = 3
 BANK_LINE_CONFIRM_FRAMES = 3
-BANK_CENTER_MS = 650
+# At motor 60, about 0.75 seconds advances the axle by the measured 5.5 cm
+# sensor-to-wheel offset after the sensor first reaches the road.
+BANK_CENTER_MS = 750
 BANK_PIVOT_SPEED = 66
-BANK_TURN_MS = 1150
+BANK_TURN_MS = 1220
 
 # Special demonstration maneuvers.
 CAPTURE_SOUND_MS = 3000
@@ -94,21 +97,42 @@ CAPTURE_TONE_HZ = 523
 ESCAPE_TURN_MS = 900
 ESCAPE_DRIVE_MS = 1800
 ESCAPE_SPEED = 72
-UTURN_MS = 1800
+# Measured rate: 260 degrees / 2.6 seconds at motor 89. Scaled to motor 66,
+# a 180-degree pivot is about 2430 ms.
+UTURN_MS = 2430
 UTURN_SPEED = 66
 INTERSECTION_TURN_MS = 1220
 INTERSECTION_CLEAR_MS = 450
 INTERSECTION_TURN_SPEED = 66
-INTERSECTION_CLEAR_SPEED = 60
+ON_TRACK_CONFIRM_FRAMES = 3
+# Raised from 1200. A pivot at the ORIGIN happens inside the blue box of a
+# four-way crossing, so the robot must drive all the way out of the box at
+# ON_TRACK_GUIDE_SPEED before any line exists to reacquire. 1200 ms was not
+# enough reach for that, and a robot that fails here stops permanently and
+# never acknowledges, which also means its queue never advances.
+ON_TRACK_REACQUIRE_MAX_MS = 2000
+ON_TRACK_GUIDE_SPEED = 42
+ON_TRACK_GUIDE_INNER_SPEED = 18
 
-# The opening west turn has its own guarded handoff. It pivots exactly once,
-# then moves forward and gently centers on the new westbound white line. Normal
-# lost-line search is not allowed to reverse this turn before M sees white.
+# Opening west-line acquisition. The 1220 ms pivot comes from the measured
+# 260 degrees in 2.6 seconds at motor 89, scaled to motor 66:
+# 90 / (260 / 2.6 * 66 / 89) = about 1215 ms.
+#
+# This handoff deliberately cannot steer opposite the commanded opening turn:
+# C1 may go straight or left; C2 may go straight or right. That prevents a
+# side-sensor glimpse of the other fork from producing a right-then-left C1.
 FACE_WEST_MIN_REACQUIRE_MS = 350
 FACE_WEST_MAX_REACQUIRE_MS = 1800
 FACE_WEST_CONFIRM_FRAMES = 3
 FACE_WEST_FORWARD_SPEED = 48
 FACE_WEST_INNER_SPEED = 18
+# Trim subtracted from C2's FACE_WEST pivot only, at 13.5 ms per degree.
+# It is 0 because the pivot was never the problem: C2 kept overshooting even
+# while this was removing 7.4 degrees from its turn. The rotation was being
+# picked up BEFORE the pivot, by the line follower's search spin, which
+# last_correction now handles per identity. Leave this at 0 unless the pivot
+# itself is measurably wrong with the robot stationary and square.
+FACE_WEST_C2_TRIM_MS = 0
 
 # Encoder odometer.  It is diagnostic only; line sensors and the hard-coded
 # checkpoints are the route authority.
@@ -145,6 +169,7 @@ slow_until_ms = 0
 special_phase = 0
 special_started_ms = 0
 special_done = 0
+special_line_confirm = 0
 face_west_confirm = 0
 bank_confirm = 0
 bank_dark_confirm = 0
@@ -177,12 +202,13 @@ def clear_sign_state():
 
 def begin_action(action: number, now: number):
     global command_action, special_phase, special_started_ms, special_done
-    global face_west_confirm
+    global special_line_confirm, face_west_confirm
     global bank_confirm, bank_dark_confirm, bank_seen_dark, capture_until_ms
     command_action = action
     special_phase = 0
     special_started_ms = now
     special_done = 0
+    special_line_confirm = 0
     face_west_confirm = 0
     bank_confirm = 0
     bank_dark_confirm = 0
@@ -235,7 +261,7 @@ def show_candidate(candidate: number):
 
 
 def choose_identity():
-    global my_id
+    global my_id, last_correction
     candidate = 0
     show_candidate(candidate)
     while input.button_is_pressed(Button.B) == False:
@@ -248,6 +274,17 @@ def choose_identity():
     while input.button_is_pressed(Button.B):
         basic.pause(10)
     my_id = candidate
+
+    # Mirrored opening steering bias. follow_line no longer spins to search
+    # under a plain FORWARD, so this no longer decides where a lost-line
+    # rotation lands -- that whole failure mode is gone. It is kept mirrored so
+    # the two cops stay handed the same way as their routes if the search ever
+    # comes back: C1 turns counter-clockwise to reach west, C2 clockwise.
+    if my_id == COP_NORTH:
+        last_correction = 1
+    elif my_id == COP_SOUTH:
+        last_correction = -1
+
     # Visible confirmation before any camera initialization can delay startup.
     show_candidate(my_id)
     basic.show_icon(IconNames.YES)
@@ -436,22 +473,62 @@ def follow_line(now: number, speed: number):
             set_motors(speed, speed)
         return
 
-    search_direction = last_correction
+    # The line is gone for longer than a blue crossing. Only spin to search
+    # when the route has actually commanded a branch. Under a plain FORWARD
+    # there is no branch to find, so spinning cannot help: it only rotates the
+    # robot off its heading before the next measured pivot. That is what put a
+    # small pre-FACE_WEST rotation into C2 at the opening fork -- and because
+    # the two cops searched in opposite directions, C1 reacquired white almost
+    # at once while C2 kept turning away. Coasting straight instead keeps the
+    # lost-line behavior identical for both cops.
     if command_action == ACTION_LEFT:
-        search_direction = -1
-    elif command_action == ACTION_RIGHT:
-        search_direction = 1
-    if search_direction < 0:
         set_motors(-SEARCH_SPEED, SEARCH_SPEED)
-    else:
+    elif command_action == ACTION_RIGHT:
         set_motors(SEARCH_SPEED, -SEARCH_SPEED)
+    else:
+        set_motors(speed, speed)
+
+
+def guide_forward_to_middle(allowed_direction: number):
+    # Sensor-guided handoff used immediately after a measured pivot.
+    # allowed_direction: -1 = left/straight, 0 = either, 1 = right/straight.
+    # Wheels remain forward during correction so an old cross-line cannot make
+    # the robot reverse its intended turn.
+    global special_line_confirm
+    values = read_three_white()
+    left_white = values[0]
+    middle_white = values[1]
+    right_white = values[2]
+
+    if middle_white == 1:
+        special_line_confirm = special_line_confirm + 1
+        set_motors(ON_TRACK_GUIDE_SPEED, ON_TRACK_GUIDE_SPEED)
+    else:
+        special_line_confirm = 0
+        if (left_white == 1 and right_white == 0
+                and allowed_direction <= 0):
+            set_motors(ON_TRACK_GUIDE_INNER_SPEED, ON_TRACK_GUIDE_SPEED)
+        elif (right_white == 1 and left_white == 0
+                and allowed_direction >= 0):
+            set_motors(ON_TRACK_GUIDE_SPEED, ON_TRACK_GUIDE_INNER_SPEED)
+        else:
+            set_motors(ON_TRACK_GUIDE_SPEED, ON_TRACK_GUIDE_SPEED)
+
+    if special_line_confirm >= ON_TRACK_CONFIRM_FRAMES:
+        return 1
+    return 0
 
 
 def run_bank_join(now: number, turn_right: number):
     global special_phase, special_started_ms, special_done
+    global special_line_confirm
     global bank_confirm, bank_dark_confirm, bank_seen_dark
     values = read_three_white()
     white_count = values[0] + values[1] + values[2]
+
+    if special_phase == 9:
+        stop_motors()
+        return
 
     if special_phase == 0:
         set_motors(BANK_SEARCH_SPEED, BANK_SEARCH_SPEED)
@@ -474,7 +551,7 @@ def run_bank_join(now: number, turn_right: number):
             special_started_ms = now
         elif now - special_started_ms >= BANK_SEARCH_MAX_MS:
             stop_motors()
-            special_done = 1
+            special_phase = 9
         return
 
     if special_phase == 1:
@@ -491,10 +568,21 @@ def run_bank_join(now: number, turn_right: number):
             set_motors(-BANK_PIVOT_SPEED, BANK_PIVOT_SPEED)
         if now - special_started_ms >= BANK_TURN_MS:
             special_phase = 3
-            special_done = 1
+            special_started_ms = now
+            special_line_confirm = 0
         return
 
-    follow_line(now, BASE_SPEED)
+    if special_done == 1:
+        # Hold the positively acquired line until the synchronized bank-launch
+        # stage ends. Later travel is explicitly queued by the controller.
+        stop_motors()
+        return
+    if now - special_started_ms >= ON_TRACK_REACQUIRE_MAX_MS:
+        stop_motors()
+        return
+    if guide_forward_to_middle(0) == 1:
+        special_done = 1
+        return
 
 
 def run_escape(now: number, turn_direction: number):
@@ -522,14 +610,21 @@ def run_escape(now: number, turn_direction: number):
 
 
 def run_uturn(now: number):
-    global special_done
+    global special_done, last_correction, all_blue_since
     if special_done == 1:
         follow_line(now, BASE_SPEED)
         return
-    set_motors(UTURN_SPEED, -UTURN_SPEED)
-    if now - special_started_ms >= UTURN_MS:
+    elapsed = now - special_started_ms
+    if elapsed < UTURN_MS:
+        set_motors(UTURN_SPEED, -UTURN_SPEED)
+        return
+    if elapsed >= UTURN_MS + ON_TRACK_REACQUIRE_MAX_MS:
+        stop_motors()
+        return
+    if guide_forward_to_middle(0) == 1:
         special_done = 1
-        follow_line(now, BASE_SPEED)
+        last_correction = 1
+        all_blue_since = -1
 
 
 def run_intersection_turn(now: number, turn_direction: number):
@@ -537,9 +632,8 @@ def run_intersection_turn(now: number, turn_direction: number):
     if special_done == 1:
         follow_line(now, BASE_SPEED)
         return
-    # This maneuver deliberately overrides normal line correction. A weak
-    # steering bias can be pulled straight by the old line; a measured pivot
-    # cannot. Once 90 degrees is complete, the proven follower takes over.
+    # A measured pivot chooses the requested branch. Immediately afterward,
+    # the three line sensors guide the forward handoff and must confirm white.
     elapsed = now - special_started_ms
     if elapsed < INTERSECTION_TURN_MS:
         if turn_direction < 0:
@@ -548,34 +642,46 @@ def run_intersection_turn(now: number, turn_direction: number):
             set_motors(INTERSECTION_TURN_SPEED, -INTERSECTION_TURN_SPEED)
         return
 
-    # Drive fully off the old cross before normal correction can see its
-    # perpendicular branch and steer the robot back toward the old heading.
-    if elapsed < INTERSECTION_TURN_MS + INTERSECTION_CLEAR_MS:
-        set_motors(INTERSECTION_CLEAR_SPEED, INTERSECTION_CLEAR_SPEED)
+    after_pivot_ms = elapsed - INTERSECTION_TURN_MS
+    if after_pivot_ms >= ON_TRACK_REACQUIRE_MAX_MS:
+        stop_motors()
         return
 
-    if special_done == 0:
+    line_confirmed = guide_forward_to_middle(0)
+    if (after_pivot_ms >= INTERSECTION_CLEAR_MS
+            and line_confirmed == 1):
         special_done = 1
         last_correction = turn_direction
-        all_blue_since = now - BLUE_CROSS_MS - 1
-    follow_line(now, BASE_SPEED)
+        all_blue_since = -1
 
 
 def run_face_west(now: number, turn_direction: number):
     global special_done, face_west_confirm, last_correction, all_blue_since
     elapsed = now - special_started_ms
 
-    # Phase 1: one uninterrupted measured 90-degree pivot. Nothing in the line
-    # follower can change direction during this part.
-    if elapsed < INTERSECTION_TURN_MS:
+    # Phase 1: one uninterrupted measured 90-degree pivot. For C1,
+    # turn_direction is always -1 (left). No line reading can reverse it.
+    # C2 (turn_direction > 0) was overshooting, so its pivot is trimmed.
+    pivot_ms = INTERSECTION_TURN_MS
+    if turn_direction > 0:
+        pivot_ms = pivot_ms - FACE_WEST_C2_TRIM_MS
+
+    if elapsed < pivot_ms:
         if turn_direction < 0:
             set_motors(-INTERSECTION_TURN_SPEED, INTERSECTION_TURN_SPEED)
         else:
             set_motors(INTERSECTION_TURN_SPEED, -INTERSECTION_TURN_SPEED)
         return
 
-    # Phase 2: move onto the westbound branch. When a side sensor sees white,
-    # use forward-only steering toward it; never counter-pivot or turn around.
+    # Once acknowledged, keep rolling gently forward until the controller
+    # advances both cops together.
+    if special_done == 1:
+        set_motors(FACE_WEST_FORWARD_SPEED, FACE_WEST_FORWARD_SPEED)
+        return
+
+    # Phase 2: acquire the westbound branch without ever steering opposite the
+    # opening turn. C1 ignores a right-only glimpse; C2 ignores a left-only
+    # glimpse. Either robot may continue straight across a short blue gap.
     values = read_three_white()
     left_white = values[0]
     middle_white = values[1]
@@ -586,15 +692,16 @@ def run_face_west(now: number, turn_direction: number):
         set_motors(FACE_WEST_FORWARD_SPEED, FACE_WEST_FORWARD_SPEED)
     else:
         face_west_confirm = 0
-        if left_white == 1 and right_white == 0:
+        if turn_direction < 0 and left_white == 1:
+            # C1: gentle left correction only.
             set_motors(FACE_WEST_INNER_SPEED, FACE_WEST_FORWARD_SPEED)
-        elif right_white == 1 and left_white == 0:
+        elif turn_direction > 0 and right_white == 1:
+            # C2: gentle right correction only.
             set_motors(FACE_WEST_FORWARD_SPEED, FACE_WEST_INNER_SPEED)
         else:
-            # A short blue gap is handled by continuing forward, as requested.
             set_motors(FACE_WEST_FORWARD_SPEED, FACE_WEST_FORWARD_SPEED)
 
-    reacquire_elapsed = elapsed - INTERSECTION_TURN_MS
+    reacquire_elapsed = elapsed - pivot_ms
     if (reacquire_elapsed >= FACE_WEST_MIN_REACQUIRE_MS
             and face_west_confirm >= FACE_WEST_CONFIRM_FRAMES):
         last_correction = turn_direction
@@ -602,9 +709,8 @@ def run_face_west(now: number, turn_direction: number):
         special_done = 1
         return
 
-    # Do not drive blindly forever if the mat or starting placement is wrong.
-    # Remain at the stage barrier without acknowledging: the controller must
-    # never start the loop unless this cop's middle sensor actually found white.
+    # A misplaced robot stops at the synchronization barrier instead of
+    # driving blindly or acknowledging a line it never acquired.
     if reacquire_elapsed >= FACE_WEST_MAX_REACQUIRE_MS:
         stop_motors()
 
