@@ -120,10 +120,29 @@ WEST_MERGE_BIAS_EXTRA_STEPS = 4
 #     while the three sensors still hold the white road.
 HORIZONTAL_EXTRA_STEPS = 4
 INTERSECTION_LEAN_STEPS = 3
-# C1 must leave the east end heading north. Extra left-biased blocks held just
-# past the branch keep it from being pulled back onto the south curve while it
-# settles onto the north road.
-C1_NORTH_HOLD_STEPS = 2
+# Extra biased blocks held just PAST the east branch, so the cop is not pulled
+# back onto the opposite curve while it settles onto its new road. Applies to
+# both cops: C1 leaving north and C2 leaving south are the same manoeuvre in
+# opposite directions. It was named C1_NORTH_HOLD_STEPS while only C1 got it,
+# which is exactly the asymmetry that sent C2 left at this junction.
+EAST_BRANCH_HOLD_STEPS = 2
+# Blocks by which C2's east-branch bias starts EARLIER than C1's. C2 was
+# reaching the branch while it was still inside its plain FORWARD run across
+# the horizontal, so nothing was commanded at the moment it mattered: it
+# coasted into the blue box, its left sensor found the north road, and the
+# outer-sensor correction took it left. Its right bias then arrived a couple of
+# seconds after the branch had already gone by.
+#
+# This is a legitimate offset, not a break in the mirroring, and it is the same
+# kind of difference as C2_LAP_TRIM_MS: the two cops' approaches to this branch
+# are not the same length, so one shared block count cannot put the bias in
+# force at the right moment for both. cop_merge_to_center() removes exactly
+# these blocks from C2's straight run, so the total block count is unchanged
+# and only the TIMING of the bias moves.
+#
+# This is the knob if C2 still turns late: one block is 500 ms, so four is
+# about two seconds of real time once scheduler overshoot is counted.
+C2_EAST_BIAS_EARLY_STEPS = 4
 
 BANK_JOIN_MS = 8000
 # How long past BANK_JOIN_MS the controller will wait for a robber's bank-join
@@ -160,14 +179,17 @@ PURSUIT_TURN_BIAS_STEPS = WEST_RELEASE_APPROACH_STEPS + WEST_MERGE_BIAS_EXTRA_ST
 # tracking east, walking it off the horizontal around the midpoint.
 PURSUIT_WEST_APPROACH_STEPS = 2
 PURSUIT_WEST_TURN_BIAS_STEPS = 5
-# C1 alone needs more than C2 here. C2 leaves this junction correctly on 5, but
-# C1 was running out of bias mid-turn and driving off the road. The two are not
-# symmetric: C1 stops on the limit line having just come off the curve down
-# from the northwest, so it starts its turn from a different attitude than C2,
-# which arrives up a straight. 8 was too many when C1 was stopping short on the
-# curve -- it kept steering after the turn was done and walked C1 off the
-# horizontal -- so this lands between the two known failures.
-PURSUIT_C1_WEST_BIAS_EXTRA_STEPS = 2
+# Both cops use this same count now, and both take this junction under line
+# following. C1 used to need extra blocks here, and then a pivot, because its
+# turn was being actively cancelled: the west node is a T, but the outer loop
+# runs straight through it from C1's heading -- down the northwest curve, on
+# out the southwest curve -- so C1's right sensor kept finding that road and
+# the follower kept correcting right against the commanded left turn. Piling on
+# more bias blocks could not win that fight, and the pivot that did win it made
+# C1 snap round sharply instead of following the road.
+#
+# follow_line() now suppresses the opposite-side correction while a turn is
+# commanded, so the cause is gone and the compensation goes with it.
 # Long enough for C1's turn off the junction to finish before C2 moves at all.
 PURSUIT_YIELD_MS = 5000
 # The west junction to the east intersection is both halves of the horizontal.
@@ -180,19 +202,72 @@ PURSUIT_EAST_TOTAL_STEPS = WEST_TO_CENTER_STEPS * 2
 # C2's way when C2 came east along the south road, rather than being ahead of
 # it and boxed in.
 ROBBER_RELEASE_DELAY_MS = 3000
+# R1 gets no delay at all. It leaves the bank westward along the south road,
+# which is the exact stretch C2 later turns onto at the south fork, so any wait
+# leaves it parked in C2's way. It has to be clear of that junction before C2
+# arrives, and C2 does not reach it for about seventeen seconds.
+ROBBER_ONE_RELEASE_DELAY_MS = 0
+# R1 then simply keeps line following west for the rest of the stage instead of
+# stopping after a few blocks. One long FORWARD action, no corners.
+ROBBER_ONE_RUN_MS = 20000
 # The pincer on R2 in the southeast. C1 comes down the east side; C2 comes down
 # the center spoke and then east along the south road. Both stop and hold.
-PURSUIT_C1_SOUTH_STEPS = 8
+PURSUIT_C1_SOUTH_STEPS = 6
+# C1's east-intersection approach. Same seven blocks C2 uses at this junction
+# during patrol, but split 2+5 instead of 4+3. C1 arrives here EARLIER in its
+# queue than patrol C2 does -- 2 straight plus 7 bias off the west junction
+# covers more ground than C2's 8 bias -- so with a 4-block straight lead-in the
+# branch went by while nothing was commanded and C1 could not complete the
+# curve. Starting the bias sooner and holding it longer fixes that without
+# adding travel.
+PURSUIT_C1_EAST_APPROACH_STEPS = 2
+# Raised 5 -> 8. C1 was coming round the bend correctly and then running out of
+# bias partway through it: the lean ended, the next blocks were plain FORWARD,
+# and it left the curve on a tangent straight off the mat instead of continuing
+# round toward the robber. This is a long bend, not a sharp branch, so the bias
+# has to stay commanded for the whole of it. PURSUIT_C1_SOUTH_STEPS came down
+# 8 -> 6 to compensate, since biased blocks still cover ground.
+PURSUIT_C1_EAST_LEAN_STEPS = 8
 # C2 has to sit exactly on the origin when its right pivot fires, otherwise the
 # pivot happens off the crossing and there is no southbound branch to pick up.
 # This is longer than WEST_TO_CENTER_STEPS because the biased blocks leaving
 # the west junction cover much less ground than straight ones, so the plain
 # half-horizontal count left C2 short of the center.
 PURSUIT_C2_TO_ORIGIN_STEPS = WEST_TO_CENTER_STEPS + 2
-# Origin to the south fork has no constant of its own: coming out of the pivot
-# C2 is at the center facing south, which is its pose at the start of the run,
-# so that leg reuses cop_drive_to_end() and its calibrated OPENING_TO_END_STEPS.
+# Fine trim on top of the block count above. The pivot has to fire ON the
+# origin: short of it there is no southbound branch under the sensors, past it
+# the pivot happens off the crossing entirely.
+#
+# Measured history, at the ~8.8 cm/s travel speed: 0 pivoted short of the
+# crossing, 750 (6.6 cm) ran past it and turned late, 375 (3.3 cm) was close but
+# still about an inch long. 125 is 1.1 cm, roughly an inch earlier again.
+#
+# 0 is the floor here. If C2 still pivots late at 0, the next lever is dropping
+# a block from PURSUIT_C2_TO_ORIGIN_STEPS, which is a coarse 4.4 cm step, so
+# expect to add some of this trim back afterwards.
+PURSUIT_C2_ORIGIN_EXTRA_MS = 125
+# Origin to the south fork reuses the opening's OPENING_TO_END_STEPS count,
+# because C2 comes out of the origin pivot in the same pose it starts the run
+# in. The two are not quite identical: at the start C2's axle is at (0, -3 cm),
+# already three centimetres down the spoke, while the pivot leaves it on
+# (0, 0). Reusing the count therefore overshoots the fork by roughly that much,
+# and this takes it back off the final block instead of dropping a whole
+# 4.4 cm block. At the measured ~8.8 cm/s, 100 ms is about 0.9 cm.
+#
+# Both bounds are measured: no trim at all (3000 ms of leg) was slightly too
+# far, and a 250 ms trim (2750 ms) left C2 short of the fork. 125 ms puts the
+# leg at 2875 ms, the midpoint.
+PURSUIT_C2_SOUTH_TRIM_MS = 125
 PURSUIT_C2_EAST_STEPS = 8
+# R2's whole run after the bank: a short dash away from it, and then it stops
+# and stays stopped for the rest of the stage. That standstill is R2 caught.
+#
+# Slow blocks are half-clocked, so three of them is about three seconds of real
+# motion covering roughly 15 cm -- enough to read as a break for it without
+# taking R2 anywhere near the cops. R2 previously had fourteen blocks here,
+# which drove it up the east side into C1 coming down: about 25 cm of overlap
+# on a 78 cm quadrant, so it finished the run pushing against a stopped cop.
+R2_ESCAPE_STEPS = 3
 # C2 stays at the upstream holding point while C1 completes the remaining
 # west-merge approach and clears onto the horizontal road.
 PATROL_YIELD_MS = 12000
@@ -218,7 +293,15 @@ POST_INTERSECTION_STRAIGHT_MS = 16800
 # length, so one shared lap time cannot suit both. This is not a mirroring
 # fault: everything in stage 1D after C1 takes right of way is mirrored, and
 # C2 actually starts that stage one block BEHIND C1.
-C2_LAP_TRIM_MS = 1200
+#
+# Cut 1200 -> 600 alongside C2_EAST_BIAS_EARLY_STEPS. Those four blocks moved
+# from straight to biased, and a biased block covers less ground: under a right
+# bias the wheels run 72 and 32, averaging about 72% of a straight block. Four
+# blocks at 28% short is roughly 4.9 cm, which is about 600 ms of lap. Without
+# this C2 would stop short of the limit line, and stopping short on the arc is
+# what previously ate its pursuit turn. If C2 now overshoots the limit line,
+# put this back up before touching anything else.
+C2_LAP_TRIM_MS = 600
 # 1220 ms pivot plus 450 ms driving clear of the old cross, with margin for
 # radio scheduling. The robot acknowledges completion before this advances.
 TURN_90_COMMAND_MS = 1800
@@ -498,21 +581,35 @@ def cop_take_east_curve(target: number):
     # responsible for having driven the cop up to the east approach first.
     # Nothing here is a pivot. Both cops stay under the three-sensor follower
     # for the whole east end; only the bias differs.
+    # MIRRORED. Both cops get the SAME number of biased blocks, applied from
+    # the same point, differing only in direction: C1 leans left and leaves the
+    # east end heading NORTH, C2 leans right and leaves heading SOUTH.
+    #
+    # C2 used to get a shorter, later bias -- four plain FORWARD blocks and then
+    # only three right-biased ones. That is what sent it left. The east node is
+    # a road-ENDS junction, so all three sensors go blue there, and the search
+    # that picks a branch is gated on a commanded LEFT or RIGHT. During those
+    # four uncommanded blocks nothing steered C2 at all: it coasted into the
+    # box, drifted, its left sensor caught the north road, and the outer-sensor
+    # correction pulled it hard left. C1 never had that window because its bias
+    # started immediately. The fix is to give C2 C1's approach exactly.
+    #
+    # The bias is deliberately in force well BEFORE the branch, through it, and
+    # for a moment on the far side, so the road can never commit the cop to a
+    # curve before the route has said which way to go.
+    branch_steps = (HORIZONTAL_EXTRA_STEPS
+                    + INTERSECTION_LEAN_STEPS
+                    + EAST_BRANCH_HOLD_STEPS)
     if target == COP_NORTH:
-        # C1 has to come out of the east end heading NORTH. Driving this
-        # approach straight let the road curve it south before any bias was in
-        # force, and the later left blocks then fought a curve it had already
-        # committed to. So every remaining approach block is left-biased line
-        # following: the bias is already applied well before the branch, stays
-        # applied through it, and is held for a moment on the far side.
-        lean_left(target, HORIZONTAL_EXTRA_STEPS
-                  + INTERSECTION_LEAN_STEPS
-                  + C1_NORTH_HOLD_STEPS)
+        lean_left(target, branch_steps)
     else:
-        # C2 already followed this correctly and ends up heading SOUTH. Its
-        # right bias agrees with the road, so its approach is unchanged.
-        repeat_forward(target, HORIZONTAL_EXTRA_STEPS)
-        lean_right(target, INTERSECTION_LEAN_STEPS)
+        # C2 arrives at this branch EARLIER along its queue than C1 does, so its
+        # bias starts C2_EAST_BIAS_EARLY_STEPS sooner. cop_merge_to_center()
+        # takes the same number of blocks off C2's straight run across the
+        # horizontal, so this moves the turn forward in time without adding any
+        # travel. See the constant for why this is an offset and not a break in
+        # the mirroring.
+        lean_right(target, branch_steps + C2_EAST_BIAS_EARLY_STEPS)
 
     # One solid 18-second line-followed block then carries each cop down its
     # new side road -- C1 north, C2 south -- and around its own oval back to
@@ -534,7 +631,13 @@ def cop_merge_to_center(target: number):
     cop_finish_west_approach_after_release(target)
 
     # Once merged eastbound, traverse both 30.5 cm halves of the horizontal.
-    repeat_forward(target, WEST_TO_CENTER_STEPS * 2)
+    # C2 gives up the last few straight blocks so that cop_take_east_curve()
+    # can have its right bias already in force when it reaches the branch. The
+    # blocks are moved, not removed: the total count is identical for both cops.
+    straight_steps = WEST_TO_CENTER_STEPS * 2
+    if target == COP_SOUTH:
+        straight_steps = straight_steps - C2_EAST_BIAS_EARLY_STEPS
+    repeat_forward(target, straight_steps)
     cop_take_east_curve(target)
 
 
@@ -609,14 +712,19 @@ def cop_turn_east_off_west_intersection(target: number):
     # anything to turn onto. Roll straight into the blue box first.
     repeat_forward(target, PURSUIT_WEST_APPROACH_STEPS)
 
-    # Then the turn: C1 faces south and turns east with a left bias, C2 faces
-    # north and turns east with a right bias. Short enough that the bias is
-    # spent by the time the cop is straightened out on the horizontal -- a
-    # longer one keeps steering after the turn is finished and walks the cop
-    # off the road partway along it.
+    # Then the turn east onto the middle horizontal, under LINE FOLLOWING for
+    # both cops -- left bias for C1, right bias for C2, same block count. There
+    # is no pivot here. A measured pivot was tried and it is what made C1 snap
+    # round sharply instead of tracking the road.
+    #
+    # The reason a bias under-turned here before was in the follower, not in
+    # this count: C1's right sensor kept catching the outer loop continuing
+    # straight south through the junction, and the resulting right correction
+    # cancelled the commanded left turn. follow_line() now suppresses the
+    # opposite-side correction whenever a turn is commanded, so the bias is no
+    # longer fought and the two cops need the same number of blocks again.
     if target == COP_NORTH:
-        lean_left(target, PURSUIT_WEST_TURN_BIAS_STEPS
-                  + PURSUIT_C1_WEST_BIAS_EXTRA_STEPS)
+        lean_left(target, PURSUIT_WEST_TURN_BIAS_STEPS)
     else:
         lean_right(target, PURSUIT_WEST_TURN_BIAS_STEPS)
 
@@ -627,13 +735,14 @@ def cop_one_pursuit_route():
     cop_turn_east_off_west_intersection(COP_NORTH)
     repeat_forward(COP_NORTH, PURSUIT_EAST_TOTAL_STEPS)
 
-    # Turn RIGHT / south at the east intersection using the EXACT blocks C2
-    # already uses to make this same right turn during patrol -- straight up to
-    # the branch, then a short right lean through it. See cop_take_east_curve().
-    # The sustained nine-block version steered far too hard and drove C1 off
-    # the road; this is the count that is known to work at this junction.
-    repeat_forward(COP_NORTH, HORIZONTAL_EXTRA_STEPS)
-    lean_right(COP_NORTH, INTERSECTION_LEAN_STEPS)
+    # Turn RIGHT / south at the east intersection. Same total approach length
+    # C2 uses at this junction during patrol, but with the bias starting sooner
+    # because C1 reaches the branch earlier in its queue. A nine-block sustained
+    # lean steered far too hard and drove C1 off the road; a 4-block straight
+    # lead-in let the branch pass with nothing commanded and C1 never came round
+    # the curve. This is between the two.
+    repeat_forward(COP_NORTH, PURSUIT_C1_EAST_APPROACH_STEPS)
+    lean_right(COP_NORTH, PURSUIT_C1_EAST_LEAN_STEPS)
 
     repeat_forward(COP_NORTH, PURSUIT_C1_SOUTH_STEPS)
 
@@ -644,6 +753,9 @@ def cop_two_pursuit_route():
     # from the west, so R2 is enclosed between the two cops.
     cop_turn_east_off_west_intersection(COP_SOUTH)
     repeat_forward(COP_SOUTH, PURSUIT_C2_TO_ORIGIN_STEPS)
+    # A part block of extra approach. C2 was pivoting a few inches short of the
+    # crossing, and a whole 4.4 cm block is a coarser correction than that wants.
+    add_step(COP_SOUTH, ACTION_FORWARD, PURSUIT_C2_ORIGIN_EXTRA_MS)
 
     # The origin is a FOUR-WAY crossing: the east-west horizontal runs straight
     # through it. The middle sensor therefore never loses white here, so the
@@ -654,19 +766,27 @@ def cop_two_pursuit_route():
     turn_right_90(COP_SOUTH)
 
     # Coming out of that pivot C2 is at the center facing south, which is
-    # EXACTLY its pose at the start of the whole run. So this leg is literally
-    # the opening run, reused: cop_drive_to_end() is already calibrated to put
-    # the sensor bar AT the south fork without driving through it. The previous
-    # CENTER_SPOKE_STEPS count was one block longer than that and carried C2
-    # past the fork and off the track.
-    cop_drive_to_end(COP_SOUTH)
+    # essentially its pose at the start of the whole run, so this leg reuses the
+    # opening's calibrated block count. It is NOT identical though: at the start
+    # C2's axle sits at (0, -3 cm), already three centimetres down the spoke,
+    # whereas here it pivots on (0, 0). The opening count therefore overshoots
+    # the fork slightly, and PURSUIT_C2_SOUTH_TRIM_MS takes that back off the
+    # last block rather than dropping a whole 4.4 cm block.
+    repeat_forward(COP_SOUTH, OPENING_TO_END_STEPS - 1)
+    add_step(COP_SOUTH, ACTION_FORWARD,
+             FORWARD_STEP_MS - PURSUIT_C2_SOUTH_TRIM_MS)
 
     # At the fork, turn LEFT onto the eastbound south road. Same measured
     # intersection pivot the opening uses, but C1's left direction rather than
     # C2's usual right. A bias cannot be used here: it under-turned and left C2
     # continuing straight instead of taking the branch.
     turn_left_90(COP_SOUTH)
-    repeat_forward(COP_SOUTH, PURSUIT_C2_EAST_STEPS)
+
+    # The eastbound run is slow for the same reason R2's is: C2 was drifting off
+    # the south road to its right after this turn. Half speed gives the follower
+    # about twice as many corrections per centimetre, which is the only lever
+    # available for tracking accuracy on a straight.
+    repeat_slow(COP_SOUTH, PURSUIT_C2_EAST_STEPS)
 
 
 def build_pursuit_stage():
@@ -684,30 +804,33 @@ def build_pursuit_stage():
     # The robbers stay in the bank for ROBBER_RELEASE_DELAY_MS so the cops can
     # get across the horizontal before R2 is loose. Their routes are otherwise
     # untouched and are left to run on their own.
-    pad_stop(ROBBER_WEST, ROBBER_RELEASE_DELAY_MS)
+    # R1 leaves the bank immediately, turns right out of it, and then just keeps
+    # line following west for the rest of the stage. It used to wait and then
+    # stop after a few blocks, which parked it on the very stretch of south road
+    # C2 turns onto at the south fork and blocked C2 out of its turn. One long
+    # FORWARD action, no corners: every version with a corner walked it off the
+    # mat, and a robot that keeps moving cannot block a junction.
+    pad_stop(ROBBER_WEST, ROBBER_ONE_RELEASE_DELAY_MS)
     add_step(ROBBER_WEST, ACTION_BANK_WEST, BANK_JOIN_MS)
-    repeat_forward(ROBBER_WEST, SHORT_SECTION_STEPS)
-    curve_right(ROBBER_WEST)
-    robber_one_loop_chunk(ROBBER_WEST)
+    add_step(ROBBER_WEST, ACTION_FORWARD, ROBBER_ONE_RUN_MS)
 
     pad_stop(ROBBER_EAST, ROBBER_RELEASE_DELAY_MS)
     add_step(ROBBER_EAST, ACTION_BANK_EAST, BANK_JOIN_MS)
-    repeat_forward(ROBBER_EAST, SHORT_SECTION_STEPS)
-    turn_left_90(ROBBER_EAST)
 
-    # R2's climb up the east side is taken at reduced speed so the follower gets
-    # more correction cycles per centimetre and tracks the line more tightly.
-    # The rest of its loop is the normal chunk at full speed. The route clock
-    # halves itself while a robot reports STATE_SLOW, so these blocks take about
-    # twice as long in real time but cover close to the same ground.
-    repeat_slow(ROBBER_EAST, LONG_SECTION_STEPS)
-    curve_left(ROBBER_EAST)
-    repeat_forward(ROBBER_EAST, SHORT_SECTION_STEPS)
-    curve_left(ROBBER_EAST)
-    repeat_forward(ROBBER_EAST, LONG_SECTION_STEPS)
-    curve_left(ROBBER_EAST)
-    repeat_forward(ROBBER_EAST, SHORT_SECTION_STEPS)
-    curve_left(ROBBER_EAST)
+    # A short dash and then nothing. The bank join itself already pivots R2 left
+    # onto the road; these few blocks are the visible break for it, and then its
+    # queue ENDS, so the scheduler holds it at ACTION_STOP for the rest of the
+    # stage while the cops close. That standstill is R2 being caught.
+    #
+    # It is deliberately short. R2 used to be given fourteen slow blocks, which
+    # carried it right up the east side into C1 coming the other way -- about
+    # 25 cm of overlap on a 78 cm quadrant, so R2 spent the last seconds of the
+    # run driving into a stationary cop. Stopping it here removes that entirely.
+    #
+    # ACTION_SLOW is the same three-sensor follower at half speed, so R2 is line
+    # following the whole way; it just gets roughly twice as many correction
+    # cycles per centimetre, which is what keeps it on the line out of the bank.
+    repeat_slow(ROBBER_EAST, R2_ESCAPE_STEPS)
 
 
 def build_first_deploy_stage():

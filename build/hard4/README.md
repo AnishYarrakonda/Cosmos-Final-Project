@@ -246,15 +246,27 @@ The laptop display shows the active stage number:
    collision constraint rather than choreography. C2 is held by
    `PURSUIT_YIELD_MS` until C1 is clear.
 
-   Leaving the west junction is its own case, not the patrol merge turn. The
-   cops stop exactly on the limit line, *short* of the junction, so each first
-   rolls `PURSUIT_WEST_APPROACH_STEPS` straight into the blue box and only then
-   biases — left for C1, right for C2 — for `PURSUIT_WEST_TURN_BIAS_STEPS`.
-   That bias is deliberately shorter than the merge one. Applied at full length
-   from a standing start, the turn consumed about two blocks and the remaining
-   six kept steering C1 north while it was already tracking east, walking it
-   off the horizontal around the midpoint. **A bias that outlives its turn is
-   as damaging as one that expires before it.**
+   Leaving the west junction is **line following for both cops**, not a pivot.
+   Each rolls `PURSUIT_WEST_APPROACH_STEPS` straight off the limit line into
+   the junction and then biases for `PURSUIT_WEST_TURN_BIAS_STEPS` — left for
+   C1, right for C2, same count.
+
+   C1 used to need extra blocks here, and then a pivot, and neither worked. The
+   west node is a T, but **the outer loop runs straight through it from C1's
+   heading**: C1 arrives down the northwest curve, and the southwest curve
+   carries on south on the far side. C1's right sensor kept finding that road,
+   the follower kept correcting right, and the correction cancelled the
+   commanded left turn. No number of bias blocks wins that fight, which is why
+   5 and then 7 both under-turned. Replacing it with `turn_left_90()` did win
+   it, and produced the opposite complaint: C1 snapped round sharply instead of
+   tracking the road.
+
+   The fix is in the follower — `follow_line()` now suppresses the
+   opposite-side correction while a turn is commanded — so the cause is gone
+   and the compensation went with it. See **Line following** below.
+
+   The older warning still stands for every bias-driven junction: **a bias that
+   outlives its turn is as damaging as one that expires before it.**
 
    They then split to pincer **R2** in the southeast:
 
@@ -286,12 +298,72 @@ The laptop display shows the active stage number:
    **Which junctions can be taken with a bias, and which need a pivot**, is
    decided by whether the road ends there:
 
-   - Where a road **ends** — the west junction, the east end, the south
-     intersection — all three sensors go blue and the commanded bias picks the
-     branch. These use `PURSUIT_TURN_BIAS_STEPS`, the same block count as the
-     proven patrol merge turn. At half that count the bias expired while the
-     cop was still inside the blue box, the follower fell back to
-     `last_correction`, and the cop left on an arbitrary road.
+   ### Mirroring
+
+   The two cops run the **same route in opposite directions**, separated only
+   by right-of-way offsets that always favour C1. Anything else that differs
+   between them is a bug until proven otherwise — that is how C2 ended up
+   turning left at the east intersection.
+
+   The three legitimate differences, and nothing else:
+
+   | Difference | Why |
+   |---|---|
+   | `PATROL_YIELD_MS` / `PURSUIT_YIELD_MS` STOP on C2 | C1's right of way. Nose to nose at the west junction, FORWARD for either cop drives it into the other, so this is a collision constraint. |
+   | `C2_HOLD_TRIM_STEPS` (one block) | C2 overruns the stage-1C holding point slightly further than C1. |
+   | `C2_LAP_TRIM_MS` | The north and south ovals are not the same length, so one lap time cannot land both on the limit line. |
+
+   `cop_take_east_curve()` was a fourth difference and should not have been.
+   C1 got nine biased blocks from the start of the approach; C2 got four plain
+   `FORWARD` blocks and then only three biased ones. Both cops now take the
+   identical `branch_steps` approach, differing only in direction. Travel is
+   almost unchanged — nine biased blocks cover about the same ground as four
+   straight plus three biased — so `C2_LAP_TRIM_MS` did not move.
+
+   ### Line following
+
+   `follow_line()` is the authority for almost every turn in the run. Three
+   changes make a commanded bias strong enough to be trusted with them:
+
+   1. **A commanded turn suppresses the opposite-side correction.** Under
+      `ACTION_LEFT` a right-sensor hit no longer steers right, and vice versa.
+      Without this, any road continuing straight through a junction cancels the
+      turn the route asked for. `run_face_west()` has always worked this way;
+      the ordinary follower now matches it. Under a plain `FORWARD` or `SLOW`
+      nothing is suppressed, so normal tracking is unchanged.
+   2. **Both outer sensors white with a dark middle is a crossing, not a
+      drift.** The bar is straddling a junction. The left-hand test used to win
+      this case outright and jerk the robot hard left regardless of the
+      command — one source of a cop turning sharply for no visible reason. It
+      now holds the commanded course.
+   The lost-line search **stays a spin in place** and must not be softened. It
+   was briefly changed to a tight forward arc, on the theory that a spin is too
+   sharp. But at every junction where the road *ends*, that spin **is** the
+   turn — and the softened version cost C2 its right turn at the east end,
+   where it under-turned onto the north branch and looked like it had turned
+   left. The sharp cop turn that prompted the change was a hardcoded
+   `turn_left_90()` pivot, not this.
+
+   Together these mean **junctions are taken by line following**, and a pivot is
+   reserved for the few places that genuinely need one — C2's right-then-left
+   sequence at the origin and the south fork, which are the only pivots left in
+   the pursuit stage.
+
+   ### Bias or pivot
+
+   - Where a road **ends** — the east end, the south intersection — all three
+     sensors go blue and the commanded bias picks the branch. These use
+     `PURSUIT_TURN_BIAS_STEPS`, the same block count as the proven patrol merge
+     turn. At half that count the bias expired while the cop was still inside
+     the blue box, the follower fell back to `last_correction`, and the cop left
+     on an arbitrary road.
+
+     Note that the test is **the approaching robot's own view**, not the shape
+     of the junction on the mat. The west node is the worked example: C2 arrives
+     up the southwest straight, its road ends at the node, and a bias works. C1
+     arrives down the northwest curve, and from *that* heading the outer loop
+     continues straight through, so the same node needs a pivot. One junction,
+     two answers.
    - Where a road **continues** — the origin, a true four-way crossing — the
      middle sensor never loses white, so the follower keeps tracking straight
      through and simply overrides the bias. Only a measured pivot can select a
@@ -300,10 +372,32 @@ The laptop display shows the active stage number:
    A bias cannot turn a robot that can still see its line. That is the whole
    rule.
 
-   Neither cop is given anything after its blocking position, so each simply
-   runs out of queue and the scheduler holds it at `ACTION_STOP`. That
-   standstill is the box. R2 is enclosed between them; R1 is left to run its
-   own route.
+   Nothing is queued after any robot's final position, so each simply runs out
+   of queue and the scheduler holds it at `ACTION_STOP`. Those standstills are
+   the box.
+
+   - **R2** leaves the bank and runs at reduced speed via `repeat_slow()` from
+     the moment it clears the bank, not just on the climb — still full
+     three-sensor line following, just about twice as many correction cycles
+     per centimetre. Its queue **ends on the climb**, which is where C1 meets
+     it head-on. Carrying on round the loop is what previously drove it
+     straight past the trap.
+
+     The southeast corner is **line followed, not pivoted**
+     (`R2_SE_CORNER_STEPS`). It is a rounded 15.7 cm quarter arc, not a
+     junction. The `turn_left_90()` that used to sit there fired on a fixed
+     timer, so it turned wherever R2 happened to be — early, if it had not yet
+     reached the bend — and then had to hunt for a line it had just rotated
+     away from. The follower's outer-sensor corrections outrank any command and
+     carry R2 round the arc unaided. Removing the pivot also removes an
+     acknowledgement barrier that could stall R2 and with it the whole stage.
+   - **R1** leaves with **no delay at all** (`ROBBER_ONE_RELEASE_DELAY_MS`),
+     turns right out of the bank, and then keeps line following west for
+     `ROBBER_ONE_RUN_MS` — one long FORWARD action, no corners. It used to wait
+     and then stop after a few blocks, which parked it on the exact stretch of
+     south road C2 turns onto at the fork and blocked C2 out of its turn. A
+     robot that keeps moving cannot block a junction, and every version with a
+     corner in it walked R1 off the mat.
 
    `ROBBER_RELEASE_DELAY_MS` holds both robbers in the bank so the cops get a
    head start. **It is set to 5000 and that is not enough.** C1 reaches its
@@ -369,6 +463,20 @@ confirms white three times. If it cannot reacquire white, the robot stops at
 that stage barrier. The opening west turn is its own synchronized controller
 stage: there is no turn in either cop's queue until both initial straight
 drives are complete.
+
+`BLUE_CROSS_MS` is how long the follower keeps driving on its last course when
+all three sensors read not-white, before giving up and spinning in place to
+search. It was 260 ms — only about 2.3 cm of gap tolerance at speed 72 — so any
+junction gap, blue box or crack wider than that put a robot into a search spin,
+which is the one manoeuvre guaranteed to lose a line that was a centimetre
+ahead. It is now 500 ms (~4.4 cm). Driving straight across a gap is almost
+always better than rotating on it, and this is the single biggest lever on
+"why do they keep losing the line".
+
+`BANK_TURN_MS` is the pivot both robbers use to leave the bank — R1 right, R2
+left. At 1220 ms it was ~90.4°, and both came out fractionally short and began
+their run already off the line. 1300 ms is ~96°: slightly past square, which
+the follower corrects back, whereas short of square it simply leaves the line.
 
 All `FORWARD`, `LEFT`, `RIGHT`, and `SLOW` route blocks run through the proven
 three-sensor white-line follower. `LEFT` and `RIGHT` are line-following biases,

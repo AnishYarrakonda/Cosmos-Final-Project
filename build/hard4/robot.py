@@ -64,7 +64,14 @@ BASE_SPEED = 72
 SLOW_SPEED = 42
 POSTED_SPEED = 36
 SEARCH_SPEED = 54
-BLUE_CROSS_MS = 260
+# How long the follower will keep driving on its last course when all three
+# sensors read not-white, before giving up and spinning in place to search.
+# Raised from 260. At speed 72 that was only about 2.3 cm of gap tolerance, so
+# any junction gap, blue box or crack wider than that put the robot into a
+# search spin -- which is the one manoeuvre guaranteed to lose a line that was
+# only a centimetre ahead. Driving straight across a gap is almost always
+# better than rotating on it. 500 ms is about 4.4 cm.
+BLUE_CROSS_MS = 500
 
 # Sign behavior.
 HUSKY_POLL_MS = 200
@@ -89,7 +96,12 @@ BANK_LINE_CONFIRM_FRAMES = 3
 # sensor-to-wheel offset after the sensor first reaches the road.
 BANK_CENTER_MS = 750
 BANK_PIVOT_SPEED = 66
-BANK_TURN_MS = 1220
+# Both robbers turn out of the bank on this same pivot -- R1 right, R2 left.
+# At the measured 13.5 ms per degree it was 1220 ms, about 90.4 degrees, and
+# both were coming out fractionally short and starting their run already off
+# the line. 1300 ms is about 96 degrees: slightly past square, which the
+# follower can correct back, whereas short of square it leaves the line.
+BANK_TURN_MS = 1300
 
 # Special demonstration maneuvers.
 CAPTURE_SOUND_MS = 3000
@@ -102,15 +114,39 @@ ESCAPE_SPEED = 72
 UTURN_MS = 2430
 UTURN_SPEED = 66
 INTERSECTION_TURN_MS = 1220
+# The LEFT intersection pivot alone, at the measured 13.5 ms per degree. C2's
+# turn onto the eastbound south road was landing slightly under square, so this
+# is about 7 degrees harder than the shared value above.
+#
+# This is safe to tune in isolation because ACTION_TURN_LEFT_90 is used exactly
+# once in the whole demonstration -- C2 at the south fork. C2's origin pivot is
+# a RIGHT turn and FACE_WEST has its own path, so neither is affected. Keep it
+# under TURN_90_COMMAND_MS - INTERSECTION_CLEAR_MS (1800 - 450 = 1350) or the
+# controller's block expires before the robot is clear of the old cross.
+INTERSECTION_TURN_LEFT_MS = 1320
 INTERSECTION_CLEAR_MS = 450
 INTERSECTION_TURN_SPEED = 66
 ON_TRACK_CONFIRM_FRAMES = 3
-# Raised from 1200. A pivot at the ORIGIN happens inside the blue box of a
-# four-way crossing, so the robot must drive all the way out of the box at
-# ON_TRACK_GUIDE_SPEED before any line exists to reacquire. 1200 ms was not
-# enough reach for that, and a robot that fails here stops permanently and
-# never acknowledges, which also means its queue never advances.
-ON_TRACK_REACQUIRE_MAX_MS = 2000
+# Raised from 1200, then from 2000. A pivot at the ORIGIN happens inside the
+# blue box of a four-way crossing, so the robot must drive all the way out of
+# the box at ON_TRACK_GUIDE_SPEED before any line exists to reacquire. 1200 ms
+# was not enough reach for that, and a robot that fails here stops permanently
+# and never acknowledges, which also means its queue never advances.
+#
+# 2000 ms was still not enough for R2's bank exit, which is the longest reach of
+# any of them: it pivots off the bank and has to cover the gap to the road
+# before white appears. When that reacquire times out, run_bank_join() stops
+# without ever confirming the line, the controller advances on its grace timer,
+# and R2 starts its route from wherever it happened to stop -- not on the road.
+# That is why R2 first appeared to do nothing after leaving the bank and then
+# drove off the mat: it was never on the line to follow in the first place.
+#
+# This is a ceiling on a search, not a delay: a successful reacquire exits the
+# moment the middle sensor confirms, so raising it cannot slow down a robot that
+# is working. It only gives a struggling one more room. The cap is the
+# controller's patience -- BANK_ACK_GRACE_MS allows 11 s total for a bank join,
+# and 6000 search + 750 centre + 1300 pivot + 2500 here is 10.55 s.
+ON_TRACK_REACQUIRE_MAX_MS = 2500
 ON_TRACK_GUIDE_SPEED = 42
 ON_TRACK_GUIDE_INNER_SPEED = 18
 
@@ -439,12 +475,43 @@ def follow_line(now: number, speed: number):
     correction = int(speed / 3)
     turn_inner = int(speed * 4 / 9)
 
-    if left_white == 1 and middle_white == 0:
+    # A commanded turn suppresses the OPPOSITE-side correction, exactly the way
+    # run_face_west() has always worked. Without this, a LEFT command is undone
+    # the instant the right sensor catches a road that continues straight
+    # through a junction: the follower corrects right, the turn never develops,
+    # and the robot leaves on the wrong branch. That is the whole reason a bias
+    # could not pick C1's branch at the west node. Suppressing one side lets
+    # ordinary line following take a junction, so no pivot is needed for it.
+    steer_left_ok = 1
+    steer_right_ok = 1
+    if command_action == ACTION_LEFT:
+        steer_right_ok = 0
+    elif command_action == ACTION_RIGHT:
+        steer_left_ok = 0
+
+    if left_white == 1 and right_white == 1 and middle_white == 0:
+        # Both outer sensors on white with a gap between them: the bar is
+        # straddling a crossing, not drifting off a line. The left-hand test
+        # below used to win this case outright and jerk the robot hard left no
+        # matter what was commanded, which is one source of a cop turning
+        # sharply for no visible reason. Hold the commanded course instead.
+        all_blue_since = -1
+        if command_action == ACTION_LEFT:
+            last_correction = -1
+            set_motors(turn_inner, speed)
+        elif command_action == ACTION_RIGHT:
+            last_correction = 1
+            set_motors(speed, turn_inner)
+        else:
+            set_motors(speed, speed)
+        return
+
+    if left_white == 1 and middle_white == 0 and steer_left_ok == 1:
         all_blue_since = -1
         last_correction = -1
         set_motors(-correction, speed)
         return
-    if right_white == 1 and middle_white == 0:
+    if right_white == 1 and middle_white == 0 and steer_right_ok == 1:
         all_blue_since = -1
         last_correction = 1
         set_motors(speed, -correction)
@@ -460,6 +527,21 @@ def follow_line(now: number, speed: number):
             set_motors(speed, turn_inner)
         else:
             set_motors(speed, speed)
+        return
+
+    # Only the suppressed side still sees white. The robot is on a road, so this
+    # is not a lost line -- it is the outside edge of the turn that was just
+    # commanded. Hold the commanded arc and do NOT start the blue-gap clock,
+    # which would otherwise time out into a search while white was visible the
+    # whole time.
+    if left_white == 1 or right_white == 1:
+        all_blue_since = -1
+        if command_action == ACTION_LEFT:
+            last_correction = -1
+            set_motors(turn_inner, speed)
+        else:
+            last_correction = 1
+            set_motors(speed, turn_inner)
         return
 
     if all_blue_since < 0:
@@ -481,6 +563,13 @@ def follow_line(now: number, speed: number):
     # the two cops searched in opposite directions, C1 reacquired white almost
     # at once while C2 kept turning away. Coasting straight instead keeps the
     # lost-line behavior identical for both cops.
+    # This is a spin in place, and it must stay one. It was briefly softened to
+    # a tight forward arc on the theory that a spin is too sharp -- but at every
+    # junction where the road ENDS (the east end, the south intersection) this
+    # spin IS the turn. Softening it cost C2 its right turn at the east end: it
+    # under-turned, drifted onto the north branch, and looked like it had turned
+    # left. The sharp cop turn that prompted the change was a hardcoded
+    # turn_left_90() pivot, not this.
     if command_action == ACTION_LEFT:
         set_motors(-SEARCH_SPEED, SEARCH_SPEED)
     elif command_action == ACTION_RIGHT:
@@ -635,14 +724,17 @@ def run_intersection_turn(now: number, turn_direction: number):
     # A measured pivot chooses the requested branch. Immediately afterward,
     # the three line sensors guide the forward handoff and must confirm white.
     elapsed = now - special_started_ms
-    if elapsed < INTERSECTION_TURN_MS:
+    pivot_ms = INTERSECTION_TURN_MS
+    if turn_direction < 0:
+        pivot_ms = INTERSECTION_TURN_LEFT_MS
+    if elapsed < pivot_ms:
         if turn_direction < 0:
             set_motors(-INTERSECTION_TURN_SPEED, INTERSECTION_TURN_SPEED)
         else:
             set_motors(INTERSECTION_TURN_SPEED, -INTERSECTION_TURN_SPEED)
         return
 
-    after_pivot_ms = elapsed - INTERSECTION_TURN_MS
+    after_pivot_ms = elapsed - pivot_ms
     if after_pivot_ms >= ON_TRACK_REACQUIRE_MAX_MS:
         stop_motors()
         return
